@@ -99,6 +99,185 @@ the checks in `HANDOFF.md`. When you write a hook, make the failure loud.
   `images.openclaw` each live in `cluster/`, `tenant/` and `components/seat/`.
   Changing one is a silent no-op. Grep for all of them.
 
+OpenShell add-on, all measured on cluster-dm7hf 2026-12-02:
+
+- A Helm chart rendered **from a git tag** can carry a placeholder
+  `appVersion`. OpenShell's is `0.0.0` in the tree, so every image tag defaults
+  to `0.0.0` and nothing pulls. Set `global.image.tag`. It covers the gateway,
+  the sandbox runtime and the supervisor — and the last two only bite when a
+  *sandbox* is created, so the gateway looks fine.
+- `OPENSHELL_GATEWAY` is a registered gateway's **name**, not a URL. Setting it
+  to the endpoint makes every command fail with
+  `Unknown gateway 'http://...'` *immediately after* `gateway add` reported
+  success, which reads like the registration never happened.
+- The `oauth-proxy` imagestream in `openshift` has **only the tag `v4.4`**;
+  there is no `latest`. `:latest` fails with `manifest unknown`, which looks
+  like a registry problem. Check with
+  `oc get imagestream oauth-proxy -n openshift -o jsonpath='{.spec.tags[*].name}'`.
+- `oauth-proxy` wants a cookie secret of exactly 16, 24 or 32 bytes when
+  `pass_access_token` is on. `head -c 32 | base64` is **44** characters and the
+  proxy refuses to start; `head -c 24 | base64` is exactly 32.
+- A **host-networked router** (the default on bare metal, so on every RHDP
+  order) sends from the node, so its traffic is attributed to
+  `openshift-host-network`, not `openshift-ingress`. A NetworkPolicy naming
+  `openshift-ingress` by `kubernetes.io/metadata.name` drops it and the Route
+  answers **503 with a 2/2 pod and correct Endpoints**. Select on
+  `policy-group.network.openshift.io/ingress`, which labels both namespaces.
+- **A by-tag manifest read does not give you a pinnable digest.** Quay answers
+  by-tag with a deprecated schema-1 rendering even when `Accept` asks only for
+  v2/OCI, and that rendering's `docker-content-digest` is a different object:
+  pinning it gives `manifest unknown` while the tag pulls fine. Take the digest
+  from `/api/v1/repository/.../tag/` and re-fetch it **by digest**, checking the
+  content-type is oci/v2.
+- A StatefulSet pod stuck in `ImagePullBackOff` is **not** replaced by
+  `oc rollout restart` — it never became Ready, so the controller waits. Delete
+  the pod.
+- `openshell sandbox create` takes `--label`, not `--labels`.
+- A hook that needs to tell *forbidden* from *absent* does **not** need `list`.
+  A `get` of the named object already distinguishes them (Forbidden vs
+  NotFound), and withholding `list` is what makes a create-if-absent hook unable
+  to rotate a live secret by construction.
+- **An optional value interpolated into a string is a bug waiting for an empty
+  default.** `host: "openshell-console.{{ .Values.deployer.domain }}"` renders
+  `openshell-console.` when the domain is unset -- not a valid hostname, but
+  not empty either, so a `{{ with }}` downstream treats it as authoritative and
+  the Route never serves. `openclaw.maasGatewayHost` guards exactly this with
+  `else if .Values.deployer.domain`; follow it. Note `cluster.appsDomain` is the
+  TENANT chart's key, not the cluster chart's -- the cluster chart uses
+  `deployer.domain`.
+- **A chart that renders with a required value missing is worse than one that
+  fails.** `components/openshell-tenant` without `tenant.namespace` exited 0 and
+  produced `mcp-customer-service..svc.cluster.local` in both the policy
+  allowlist and the agent config, an empty `metadata.namespace`, and an empty
+  workspace name. Everything applies, the Application goes green, and the agent
+  has no MCP it can reach. Use `required`, and test the component rendered on
+  its own -- the parent chart always forwards the value, so the parent never
+  shows you this.
+- **`oauth-proxy --skip-auth-regex` is unanchored.** `^/healthz` exempts every
+  path *starting* with `/healthz`. On this console that exempted nothing real:
+  it has no health endpoint and serves the SPA shell for any unmatched path, so
+  `/healthz` and `/healthzzz` returned the same 743 bytes. The probes are
+  `exec`, so no exemption is needed at all. Traversal was tested and does not
+  bypass (`/healthz/../v1/workspaces` -> 302 to OAuth).
+- **Verify a GitOps change through the GitOps path.** Rendering locally and
+  `oc apply`-ing it passes values on the command line that the Application does
+  not forward, which hides exactly the bugs above. Render from the *pushed*
+  branch with the Application's own `valuesObject`, then compare field-by-field
+  against the live object -- every field the chart sets must equal the live
+  value, with the server's defaults ignored.
+- **The `tenants` AppProject whitelists one repo**, so a tenant Application
+  pointed at a FORK sits at `Unknown/Unknown` with no operation at all and the
+  only clue is a status condition: `InvalidSpecError: application repo ... is
+  not permitted in project 'tenants'`. The platform Applications live in
+  `default` (`sourceRepos: *`) and sync from a fork happily, so three apps go
+  green and the fourth silently does nothing. Check
+  `oc get appproject tenants -n openshift-gitops -o jsonpath='{.spec.sourceRepos}'`
+  before concluding the chart is at fault.
+- **A DENY assertion passes when the thing under test is simply gone.** The
+  egress checks classify curl exit 000 as "the supervisor refused the
+  connection", but a dead sandbox, a failed exec and an unreachable gateway all
+  exit 000 too. Measured on cluster-dm7hf when a control-plane node went
+  NotReady and every sandbox pod was at ContainerStatusUnknown:
+  `verify-openshell.sh` reported **PASS** for all three deny-by-default
+  assertions -- "api.github.com refused", "pastebin refused" twice -- while
+  nothing was running at all. This is the forbidden-versus-absent confusion
+  from the top of this file, in the checker rather than in a hook, and it fails
+  in the dangerous direction: a dead cluster looks like a well-enforced policy.
+  Every refusal is now gated on a POSITIVE CONTROL in the same sandbox (GitLab,
+  which both postures allow) and reported as SKIP when the control fails. Do
+  not add a deny-check without one.
+- **A fix confined to a HOOK does not deploy.** Argo does not count hook
+  resources as managed, so changing only the provision Job's script leaves the
+  Application trivially `Synced` at the new revision: no sync operation runs,
+  the PostSync hook never fires, and the fix sits in git looking shipped.
+  Measured: a hook fix synced at the right commit while the sandboxes kept the
+  old behaviour, and the Application reported Synced/Healthy/Succeeded
+  throughout. The Job-name checksum does not save you -- a new Job name still
+  only takes effect during a sync. Something MANAGED has to change, which is
+  why both of this chart's ConfigMaps now carry
+  `openshell.redhat.com/chart-version`: bump `Chart.yaml` when you touch the
+  hook and the ConfigMaps go OutOfSync, which makes Argo sync, which runs the
+  hook. Same reason `components/broker-refresh` carries an anchor ConfigMap.
+  **This bit twice.** The second time was `components/openshell`: the
+  credential-KEK hook landed with values that only the hook reads, the
+  Application went `Synced` at the new commit with `status.operationState`
+  still pointing at the PREVIOUS revision, and the Secret was never minted.
+  Read `op.revision`, not `sync.revision` -- they disagree in exactly this case,
+  and `sync.revision` is the one that looks reassuring. That chart now carries
+  `openshell-addon-version`, a managed ConfigMap holding the chart version and
+  the names of both un-rotatable Secrets.
+- **`/sandbox` is mode 2775, and setgid on a directory is INHERITED.** So a
+  directory openclaw creates with mode 700 lands as 2700, and openclaw refuses
+  its own secret directory: `history failed: Private secret directory ... has
+  insecure permissions 2700`. The TUI still starts and then repeats "session
+  history not ready" forever, which reads like a gateway fault. `/sandbox`
+  itself is root-owned and cannot be chmod'ed from inside, but inheritance is
+  only from the immediate parent, so clearing setgid on `/sandbox/.openclaw` is
+  enough for everything created under it.
+- **A config the OPERATOR accepts is not automatically valid for the CLI.**
+  `components/seat/templates/claw.yaml` sets `agents.defaults.memorySearch`,
+  and the claw-operator is fine with it. The 2026.9.8 CLI rejects the entire
+  file on that one key -- `agents.defaults: Unrecognized key: "memorySearch"`
+  -- loads none of it, reports "No key settings detected", and refuses to
+  start. Copying a working Claw config into a CLI-driven sandbox needs
+  `openclaw config validate`, not an assumption. A two-agent roster also needs
+  `agents.ownership: "explicit"`, `agents.list` is legacy (use keyed
+  `agents.entries`), and `agents.defaults.systemAgent.agentId` is what gives
+  heartbeats and `models list` an owner.
+- **`openclaw --version` and `openclaw doctor` BOTH pass over a config the
+  agent cannot load.** `--version` never reads it, and `doctor` reports gateway
+  and channel health but not schema errors -- measured: with the broken config
+  in place, grepping doctor's output for `unrecognized|ownership|roster`
+  matched nothing. The only check that fails is `openclaw config validate`.
+  A hook that verifies the file is present, non-empty and parseable JSON5 is
+  verifying the wrong three things.
+- **openclaw resolves its config as `$HOME/.openclaw/openclaw.json`, and HOME
+  differs by entry path.** The Console's terminal starts with `HOME=/sandbox`;
+  a plain `oc exec` lands with `HOME=/`, where `openclaw config file` prints
+  `/.openclaw/openclaw.json` and every config check reports the file missing
+  rather than checking the one that is there. Two hours of this session went
+  into a "fix verified" that was validating a nonexistent file. Pass
+  `env HOME=/sandbox` in any check, and set `--env HOME=/sandbox` on the
+  sandbox so the two paths agree.
+- **A create-if-absent secret hook must be proved across a RE-sync, not a first
+  sync.** `hook: Sync` with `hook-delete-policy: BeforeHookCreation` re-runs the
+  Job on every sync, so the question is what it does when the secret already
+  exists. Measured here: `openshell-jwt-keys` and `openshell-console-cookie`
+  kept the same creationTimestamp, resourceVersion and data hash across a full
+  Argo sync, and the gateway and all four sandbox pods stayed up with 0
+  restarts. The Role grants only `get` and `create` -- no `update` or `patch` --
+  so rotation is impossible by RBAC rather than by the script being careful.
+
+- **A chart that uses `lookup` to keep a generated secret stable has no such
+  stability under Argo, and fails silently and LATE.** The gateway chart's
+  `credential-storage-key-encryption-key-secret.yaml` mints
+  `randBytes 32 | b64enc` and reuses the previous value only through
+  `lookup "v1" "Secret" ...`. Argo renders Helm client-side, where `lookup`
+  always returns empty, so the reuse branch is dead and every sync writes a NEW
+  key. Nothing is red: the Secret applies, the Application goes green, the
+  gateway pod rolls and reports Healthy. The store the gateway already wrote to
+  its PVC is then undecryptable, because the envelope carries
+  `key_encryption_key_id = sha256(key)` and the comparison is on that ID. The
+  symptom arrives hours later, in a different component, as every
+  `sandbox start` returning "default credential storage object was encrypted
+  with a different key-encryption key" -- in the CLI and in the Console alike.
+  Measured on cluster-dm7hf 2026-12-03: four sandboxes Ready for five hours,
+  all unstartable after the gateway pod rolled at 22:36 on a sync that changed
+  nothing anyone had asked for. Reproduce the cause without a cluster by
+  running `helm template` on the upstream chart three times and diffing the
+  Secret: three renders gave three different keys. The fix is the chart's own
+  `server.credentialStorage.existingSecret`, which its `_helpers.tpl` labels the
+  path "for GitOps / helm-template workflows", plus a create-if-absent hook that
+  mints the value once. **Grep any vendored chart for `lookup` before trusting
+  it to keep anything stable.**
+
+- **Losing a key-encryption key is not recoverable, so treat the Secret holding
+  one as un-rotatable.** There is no re-key path in the gateway: the envelope
+  comparison is an equality check on the key ID, not a decrypt attempt with a
+  fallback. Recovery means discarding the stored credentials and recreating
+  every sandbox that owned one. That is why both key hooks grant `create` and
+  not `update` -- the RBAC, not the script, is what makes a re-sync safe.
+
 ## Target platform
 
 RHDP orders are `platform=BareMetal` (CNV): **no cloud LoadBalancer, no DNS

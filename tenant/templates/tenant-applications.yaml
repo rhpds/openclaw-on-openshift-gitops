@@ -405,3 +405,78 @@ spec:
         duration: 20s
         maxDuration: 2m
 {{- end }}
+
+{{- if .Values.components.openshellTenant.enabled }}
+---
+{{/*
+This tenant's OpenShell workspace and its two sandboxes.
+
+WAVE 3, alongside the broker registration, and for the same reason the broker
+is here: this is the one part of the tenant's deployment that touches a SHARED
+cluster resource -- the central gateway -- so when it fails it should fail
+visibly as itself. A tenant whose sandboxes were not provisioned is still a
+working tenant; it just has no sandboxed agents yet. Folding this into the seat
+would make that look like a broken seat.
+
+It must also come after seat-keys (wave 1): the hook mounts the maas-api-key
+Secret, and a Secret that does not exist yet is a pod stuck at
+CreateContainerConfigError, not a retry.
+
+The MaaS endpoint and host are forwarded RESOLVED, through the same helpers the
+seat uses, so the sandbox policy allowlists exactly the host the agent config
+dials. The component fails its own render if those two ever disagree.
+*/}}
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: {{ printf "claws-%s-openshell" $name | trunc 53 | trimSuffix "-" }}
+  namespace: {{ .Values.argocd.namespace }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: {{ .Values.argocd.project }}
+  source:
+    repoURL: {{ include "tenant.repoURL" . }}
+    targetRevision: {{ include "tenant.revision" . }}
+    path: {{ include "tenant.componentPath" . }}components/openshell-tenant
+    helm:
+      valuesObject:
+        tenant:
+          namespace: {{ $ns | quote }}
+          name: {{ $name | quote }}
+        openshell:
+          namespace: {{ .Values.openshell.namespace | quote }}
+          gatewayService: {{ .Values.openshell.gatewayService | quote }}
+          gatewayPort: {{ .Values.openshell.gatewayPort }}
+        maas:
+          # Resolved here, not re-derived there.
+          gatewayHost: {{ include "tenant.maasGatewayHost" . | quote }}
+          apiBase: {{ include "tenant.apiBase" . | quote }}
+          model: {{ .Values.maas.model | quote }}
+          contextWindow: {{ .Values.maas.contextWindow }}
+          contextTokens: {{ .Values.maas.contextTokens }}
+          maxTokens: {{ .Values.maas.maxTokens }}
+          keySecretName: {{ .Values.maas.keySecretName | quote }}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: {{ $ns }}
+  syncPolicy:
+    automated:
+      # prune: false -- a sandbox is live state on another namespace's gateway.
+      # Pruning the ConfigMaps out from under a running sandbox would leave the
+      # sandbox up with no way to see the policy it is enforcing.
+      prune: false
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=false
+    retry:
+      limit: 3
+      backoff:
+        duration: 20s
+        factor: 2
+{{- end }}
+

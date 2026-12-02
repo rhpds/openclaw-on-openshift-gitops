@@ -5,8 +5,8 @@ one namespace per order.
 
 | chart | deployed by | what it owns |
 | --- | --- | --- |
-| `cluster/` | `agd_v2/claws-on-openshift-cluster` | the shared platform — RHOAI, ODF/MCG, MaaS-over-MaaS, the claw operator, observability, the MLflow trace collector, the MCP catalog, the session broker |
-| `tenant/` | `agd_v2/claws-on-openshift-tenant` | ONE seat — the Claw, its MCP servers, its MaaS key, its audience Route and in-pod setup |
+| `cluster/` | `agd_v2/claws-on-openshift-cluster` | the shared platform — RHOAI, ODF/MCG, MaaS-over-MaaS, the claw operator, observability, the MLflow trace collector, the MCP catalog, the session broker, the OpenShell gateway and the central OpenShell Console |
+| `tenant/` | `agd_v2/claws-on-openshift-tenant` | ONE seat — the Claw, its MCP servers, its MaaS key, its audience Route, in-pod setup and its OpenShell workspace with two sandboxes |
 
 `components/` is shared by both and sits at the repo root, which is why
 Applications reference `components/<name>` and not a path under
@@ -41,6 +41,11 @@ Consequences worth knowing before copying anything between them:
 copied from the demo repo so this repo is self-contained — the skills
 injection hook fetches them from *this* repo at the Application's own
 revision. They have to be re-synced by hand when the demo repo changes.
+
+`images/openclaw-sandbox/Containerfile` is not vendored — it is the recipe
+for the sandbox image the OpenShell add-on runs, kept here so the pinned
+digest in `components/openshell-tenant/values.yaml` can be rebuilt. See
+`components/openshell/README.md`.
 
 ## Working on this
 

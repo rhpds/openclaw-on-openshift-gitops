@@ -1,0 +1,54 @@
+{{- if .Values.networkPolicy.enabled }}
+---
+# Ingress fence around an unauthenticated gateway.
+#
+# The gateway runs with server.auth.allowUnauthenticatedUsers=true, because
+# `openshell gateway login` is a browser device flow that no Argo hook can
+# drive. That means anything able to open a TCP connection to port 8080 can
+# create a sandbox, exec a command inside one, or hot-swap a policy. Nothing
+# publishes a Route, so it is unreachable from outside the cluster -- but by
+# default every pod on the cluster can still reach a ClusterIP Service.
+#
+# Two sources, both required:
+#   podSelector: {}   every pod in this namespace -- the console, the tools pod,
+#                     and the sandbox supervisors calling back into the gateway.
+#   namespaceSelector the per-tenant provisioning hooks, which run in the TENANT
+#                     namespace. Same-namespace ingress is not enough for them.
+#                     Tenant namespaces carry this label from
+#                     components/seat/templates/namespace.yaml -- which is gated
+#                     on seat.labelAsAiProject. With that off, a tenant's hook
+#                     cannot reach the gateway and reports it plainly.
+#
+# Two ports, both needed: 8080 is the gRPC/HTTP API, 9090 is Prometheus metrics.
+#
+# EGRESS IS DELIBERATELY NOT RESTRICTED. The gateway must reach the API server to
+# create Sandbox objects, and what constrains where AGENT traffic may go is the
+# sandbox policy enforced by the supervisor at L7 -- that is the control this
+# add-on is about, and it does not live in a NetworkPolicy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: openshell-gateway-allow-platform-and-tenants
+  namespace: {{ .Values.openshell.namespace }}
+  labels:
+    {{- include "openshell.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: openshell
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector: {}
+        - namespaceSelector:
+            matchLabels:
+              {{ .Values.networkPolicy.tenantNamespaceLabelKey }}: {{ .Values.networkPolicy.tenantNamespaceLabelValue | quote }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.openshell.gatewayPort }}
+        - protocol: TCP
+          port: {{ .Values.openshell.metricsPort }}
+{{- end }}

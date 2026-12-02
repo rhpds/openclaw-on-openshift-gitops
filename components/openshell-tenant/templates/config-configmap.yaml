@@ -1,0 +1,222 @@
+{{/*
+What the agent inside each sandbox is configured with.
+
+PUBLISHED AS A CONFIGMAP AND CARRYING NO SECRET, which is the point. The MaaS
+key is referenced as ${MAAS_API_KEY} rather than substituted -- OpenClaw
+interpolates ${VAR} from the environment for apiKey -- and the sandbox gets
+that variable from `sandbox create --env-from`, never from a file. So every
+key in this ConfigMap is static, identical for every sandbox, and safe to read
+with a plain `oc get configmap`. The provisioning hook substitutes nothing.
+*/}}
+{{- $model := .Values.maas.model }}
+{{- $modelKey := printf "openai/%s" .Values.maas.model }}
+{{- $ws := "/sandbox/.openclaw/workspace" }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: openshell-openclaw-config
+  namespace: {{ include "openshellTenant.ns" . }}
+  labels:
+    demo.redhat.com/application: "openclaw-on-openshift"
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+    # THE CHART VERSION BELONGS ON A MANAGED RESOURCE, not only in the hook's
+    # Job name. Argo does not count hook resources as managed (the same reason
+    # components/broker-refresh carries an anchor ConfigMap), so a change
+    # confined to the provision script leaves this Application trivially
+    # Synced: no sync operation runs, the PostSync hook never fires, and the
+    # fix sits in git looking deployed. Measured on cluster-dm7hf -- a hook
+    # fix synced at the right revision and the sandboxes kept the old
+    # behaviour. With the version here, bumping Chart.yaml makes these
+    # ConfigMaps differ, which makes Argo sync, which runs the hook.
+    openshell.redhat.com/chart-version: {{ .Chart.Version | quote }}
+data:
+  # JSON5, which is what OpenClaw reads -- so real // comments are legal here.
+  # This lands at /sandbox/.openclaw/openclaw.json, the sandbox equivalent of
+  # ~/.openclaw/openclaw.json.
+  openclaw.json: |
+    {
+      // ---- the model -------------------------------------------------------
+      //
+      // THE BASE URL HAS TO BE IN THIS FILE. Unlike OpenCode, OpenClaw has no
+      // OPENAI_BASE_URL: only the key can come from the environment. So the
+      // endpoint is baked in and the credential is not.
+      //
+      // The provider block, the per-model limits and the whole `compat` map are
+      // copied from components/seat/templates/claw.yaml -- the Claw CR's
+      // spec.config.raw is the SAME schema as this file, which is why it
+      // transfers verbatim. Its spec.customProviders is NOT: that is operator
+      // API with no CLI equivalent, and credentialRef resolves nothing here.
+      models: {
+        providers: {
+          openai: {
+            baseUrl: {{ include "openshellTenant.apiBase" . | quote }},
+            api: "openai-completions",
+            apiKey: "${MAAS_API_KEY}",
+            // NO provider-level contextWindow / contextTokens / maxTokens.
+            // They are set per model below, and `openclaw config validate`
+            // rewrites the provider-level copies away:
+            //   "Removed models.providers.openai.contextTokens after baking
+            //    it into explicit model entries"
+            // so carrying them here only produces warnings.
+            models: [
+              {
+                id: {{ $model | quote }},
+                name: {{ $model | quote }},
+                api: "openai-completions",
+                reasoning: false,
+                input: ["text"],
+                contextWindow: {{ .Values.maas.contextWindow }},
+                contextTokens: {{ .Values.maas.contextTokens }},
+                maxTokens: {{ .Values.maas.maxTokens }},
+                // Measured quirks of a MaaS-fronted OpenAI-compatible endpoint.
+                // maxTokensField is the one that matters: the gateway wants
+                // max_tokens, not max_completion_tokens.
+                compat: {
+                  maxTokensField: "max_tokens",
+                  supportsStore: false,
+                  supportsPromptCacheKey: false,
+                  supportsReasoningEffort: false,
+                  supportsDeveloperRole: false,
+                },
+              },
+            ],
+          },
+        },
+      },
+
+      // ---- agents ----------------------------------------------------------
+      agents: {
+        // REQUIRED FOR A TWO-AGENT ROSTER. Without it the CLI refuses the
+        // config outright: "multi-agent rosters require
+        // agents.ownership=\"explicit\" or one legacy default=true marker".
+        ownership: "explicit",
+        defaults: {
+          model: { primary: {{ $modelKey | quote }}, fallbacks: [] },
+          models: { {{ $modelKey | quote }}: { alias: {{ $model | quote }} } },
+          workspace: {{ $ws | quote }},
+          // NO memorySearch HERE, although components/seat/templates/claw.yaml
+          // sets agents.defaults.memorySearch.enabled and the OPERATOR accepts
+          // it. The 2026.9.8 CLI rejects the whole file:
+          //   agents.defaults: Unrecognized key: "memorySearch"
+          // and then loads NONE of it -- the setup wizard reports "No key
+          // settings detected" and `openclaw` refuses to start. The operator
+          // path and the CLI path do not validate the same way, so a config
+          // that works in a Claw CR is not automatically valid here.
+          //
+          // systemAgent NAMES THE OWNER of ambient work. Without it a
+          // two-agent roster warns that heartbeats and model inspection have
+          // no owner, and `openclaw models list` refuses without --agent.
+          systemAgent: { agentId: "main" },
+        },
+        // DECLARE BOTH, OR THE SEEDED SKILLS ARE INVISIBLE.
+        //
+        // An UNDECLARED AGENT NEVER RESOLVES THE WORKSPACE SKILLS DIRECTORY --
+        // agents.defaults.workspace is set correctly and simply does not apply
+        // to it. The symptom reaches the viewer as a HALLUCINATION rather than
+        // an error: asked for a skill, the model answers that some plausible
+        // path is missing. Asking the agent to list its skills is NOT a valid
+        // check; only `openclaw skills check --agent <id>` is.
+        //
+        // This array is replaced wholesale, not appended to, so declaring only
+        // one would drop the other.
+        // KEYED `entries`, NOT `list`. `agents.list` is the legacy shape; the
+        // validator silently migrates it ("Moved agents.list to keyed
+        // agents.entries"), so writing it directly avoids a rewrite on load.
+        entries: {
+          default: { name: "OpenClaw Assistant", workspace: {{ $ws | quote }} },
+          main:    { name: "OpenClaw Assistant", workspace: {{ $ws | quote }} },
+        },
+      },
+    {{- if .Values.mcp.enabled }}
+
+      // ---- tools -----------------------------------------------------------
+      //
+      // The same FantaCo MCP servers the seat's Claw uses, by cross-namespace
+      // Service name because the sandbox pods live in the platform namespace.
+      //
+      // CONFIGURING THESE IS HALF THE JOB. Egress to each host also needs its
+      // policy rule (mcp_servers in the policies ConfigMap); with the config and
+      // without the rule, the tools exist and every call dies at connect().
+      // The provisioning hook proves they were parsed with `openclaw mcp list`
+      // rather than assuming the key shape is right.
+      mcp: {
+        servers: {
+    {{- range .Values.mcp.servers }}
+          {{ .name | quote }}: {
+            url: "http://{{ .service }}.{{ include "openshellTenant.ns" $ }}.svc.cluster.local:{{ .port }}/mcp",
+            transport: "streamable-http",
+          },
+    {{- end }}
+        },
+      },
+    {{- end }}
+    }
+
+  # Sourced at sandbox login so `openclaw` works with nothing exported by hand.
+  #
+  # THIS FILE HOLDS NO SECRET AND NEEDS NO SUBSTITUTION. It is byte-identical
+  # for every sandbox of every tenant, which is why it can sit in a ConfigMap.
+  # Everything that varies is injected as sandbox environment at create time:
+  #
+  #   MAAS_API_KEY              `sandbox create --env-from MAAS_API_KEY`
+  #   OPENCLAW_SANDBOX_NAME     `sandbox create --env  OPENCLAW_SANDBOX_NAME=...`
+  #   OPENCLAW_SANDBOX_DIVISION `sandbox create --env  OPENCLAW_SANDBOX_DIVISION=...`
+  #
+  # WHAT --env-from BUYS, AND WHAT IT DOES NOT.
+  #
+  # It buys argv and log hygiene: the value is read from the CLI process's
+  # environment, so unlike --env it never appears in the CLI's arguments --
+  # not in `ps`, not in the gateway's access log, and not in this ConfigMap.
+  # The reference script this is adapted from sed-substituted the live MaaS key
+  # into its copy of this file and uploaded it to /sandbox/.sandbox-init.sh,
+  # then had to shred the staged copy; that whole dance and the file that held
+  # it are gone.
+  #
+  # IT DOES NOT HIDE THE KEY FROM THE AGENT, and the CLI says so out loud.
+  # Measured on cluster-dm7hf 2026-12-02, `sandbox create` prints:
+  #   MAAS_API_KEY looks like a credential passed as a plain environment
+  #   variable. The agent inside the sandbox can read this value directly.
+  #   To hide it from the agent, use a provider instead of --env.
+  # That warning is expected here, not a misconfiguration: the agent is MEANT
+  # to call the model with this key, and the key is governed (see below). The
+  # provider path is what removes it from the agent's reach entirely.
+  #
+  # The key is NOT a cloud provider key and it is governed: the tenant's
+  # MaaSSubscription caps apply to it exactly as to a human caller, so an agent
+  # that runs away cannot outspend its tenant's quota.
+  #
+  # STRONGER STILL, and the natural next iteration: `openshell provider create`
+  # plus `sandbox create --providers`, where the gateway holds the credential
+  # and the supervisor injects it, so the agent process never holds it at all.
+  # It is left out for now because gateway 0.1.x compiles in no built-in
+  # provider profiles -- every profile has to be imported first, and a profile
+  # that only repoints a base URL is treated as endpointless.
+  sandbox-init.sh: |
+    #!/bin/sh
+    # MAAS_API_KEY arrives in the environment; mirrored under the name some
+    # tools still look for, and useful for a bare `curl` from in the sandbox.
+    export OPENAI_API_KEY="${MAAS_API_KEY:-}"
+    export OPENAI_BASE_URL="{{ include "openshellTenant.apiBase" . }}"
+    # npm installs inside the sandbox land on the writable volume, not on the
+    # read-only image.
+    export npm_config_prefix=/sandbox/.npm-global
+    export PATH="/sandbox/.npm-global/bin:$PATH"
+
+  # THE HEARTBEAT CONTROL IS INVERTED, and this is the most surprising fact in
+  # the whole add-on: a MISSING workspace/HEARTBEAT.md ARMS the heartbeat, which
+  # then fires every 30 minutes at roughly 40k tokens a poll, per sandbox. A file
+  # that is present and comments-only DISABLES it.
+  #
+  # On a MaaS-metered demo that is unattended spend against the tenant's own
+  # quota, showing up as usage nobody initiated. And the CLI is not a durable fix
+  # here -- `openclaw system heartbeat disable` writes runtime state into
+  # state/openclaw.sqlite, which every reset wipes, so the heartbeat silently
+  # returns. The file is the fix.
+  HEARTBEAT.md: |
+    <!--
+    Intentionally comments-only. Presence disables the scheduled heartbeat.
+    Do not delete this file: deleting it ENABLES a ~40k-token poll every 30
+    minutes, per sandbox, charged to this tenant's MaaS quota.
+    -->

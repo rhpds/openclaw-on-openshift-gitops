@@ -1,0 +1,456 @@
+{{/*
+Create this tenant's workspace and its two sandboxes on the central gateway.
+
+THIS JOB NEEDS NO RBAC AT ALL, which is a deliberate departure from every other
+hook in this repo. It talks to the gateway over gRPC, not to the Kubernetes
+API, and the three things it reads -- the policies, the agent config and the
+MaaS key -- are MOUNTED rather than fetched with `oc get`. So there is no
+ServiceAccount, no Role and no ClusterRole here.
+
+That removes a whole hazard class this repo has already paid for. The warning
+in components/tenant-runtime/templates/skills-job.yaml still stands for anyone
+who adds cluster-scoped RBAC later: with one copy of this Application per
+tenant, a FIXED cluster-scoped name means the last tenant to sync replaces the
+subject and silently strips every earlier tenant's permission, behind green
+Applications. If you ever need a ClusterRole here, put the tenant namespace in
+its name.
+
+Mounting also keeps fedaura's best property and strengthens it: the policy the
+sandbox is created with is provably the file this chart published, because it
+IS the ConfigMap, placed by the kubelet, not a copy fetched by a script.
+*/}}
+{{/*
+JOB NAME CARRIES A CHECKSUM OF ITS INPUTS, and that is not cosmetic.
+
+Kubernetes Jobs are immutable. Change a value and Helm renders a new Job spec,
+but the object already on the cluster is NOT replaced -- Argo only deletes it
+when the hook next fires, which is not guaranteed before the stale Job is seen
+as Complete. This repo has the scar: on s4p7f an Application correctly carried
+seats.count 30 while the running Job still had SEAT_COUNT=1, wrote one
+identity, reported Complete, and every login for seats 2-30 then failed with
+nothing anywhere saying the Job was out of date.
+
+The checksum covers the policy TEXT as well as the image and the CLI version,
+so editing a rule re-provisions rather than reporting Complete over the old one.
+*/}}
+{{- $ws := include "openshellTenant.workspace" . }}
+{{- $gw := include "openshellTenant.gatewayURL" . }}
+{{- $policyText := include "openshellTenant.policyBundle" . }}
+{{/*
+THE AGENT CONFIG COUNTS TOWARDS THE CHECKSUM TOO. The policies are not the only
+thing a sandbox is provisioned with: openclaw.json carries the model, the MaaS
+base URL and the MCP server list. Leave them out of the name and changing the
+model renders an identical Job, which reports Complete while every existing
+sandbox keeps the config it was created with.
+*/}}
+{{- $cfgText := printf "%s|%s" (toYaml .Values.maas) (toYaml .Values.mcp) }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: openshell-tenant-{{ printf "%v|%v|%v|%v|%v|%v|%v" .Chart.Version (include "openshellTenant.ns" .) $ws .Values.openshell.sandboxImage .Values.openshell.cliVersion $policyText $cfgText | sha256sum | trunc 8 }}
+  namespace: {{ include "openshellTenant.ns" . }}
+  labels:
+    demo.redhat.com/application: "openclaw-on-openshift"
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "2"
+spec:
+  backoffLimit: 2
+  # A day, so the log of the run that provisioned a tenant is still readable
+  # when someone asks why a sandbox looks the way it does.
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        demo.redhat.com/application: "openclaw-on-openshift"
+    spec:
+      restartPolicy: Never
+      volumes:
+        # The CLI, dropped here by the init container.
+        - name: cli
+          emptyDir: {}
+        # HOME. THE CLI WILL NOT WORK WITHOUT A WRITABLE ONE: `gateway add`
+        # persists the gateway list under $HOME, and on OpenShift the
+        # restricted-v2 SCC runs this pod as an arbitrary UID whose home
+        # directory is `/`, which is not writable. Without this the first
+        # command fails on a permission error that reads like a gateway problem.
+        - name: home
+          emptyDir: {}
+        - name: policies
+          configMap:
+            name: openshell-policies
+        - name: agentcfg
+          configMap:
+            name: openshell-openclaw-config
+      initContainers:
+        # Fetch the pinned CLI. The tarball layout has moved between releases,
+        # so the executable is FOUND rather than assumed at a path.
+        - name: fetch-cli
+          image: {{ .Values.images.cli | quote }}
+          volumeMounts:
+            - name: cli
+              mountPath: /cli
+          env:
+            - name: CLI_VERSION
+              value: {{ .Values.openshell.cliVersion | quote }}
+          command:
+            - /bin/bash
+            - -c
+            - |
+              set -uo pipefail
+              URL="https://github.com/NVIDIA/OpenShell/releases/download/v${CLI_VERSION}/openshell-x86_64-unknown-linux-musl.tar.gz"
+              echo "fetching ${URL}"
+              if ! curl -sSL --connect-timeout 20 --max-time 300 \
+                     --speed-time 60 --speed-limit 10240 \
+                   -o /tmp/osh.tgz "$URL"; then
+                echo "ERROR: could not download the openshell CLI." >&2
+                echo "This hook needs egress to github.com, the same dependency" >&2
+                echo "the seat skills hook already has." >&2
+                exit 1
+              fi
+              mkdir -p /tmp/x && tar xzf /tmp/osh.tgz -C /tmp/x || {
+                echo "ERROR: the CLI tarball did not extract." >&2; exit 1; }
+              # Find it, do not assume where it is.
+              BIN=$(find /tmp/x -name openshell -type f -perm -u+x | head -1)
+              if [ -z "$BIN" ]; then
+                echo "ERROR: no openshell executable inside the tarball." >&2
+                echo "Tarball contents:" >&2
+                find /tmp/x -maxdepth 3 >&2
+                exit 1
+              fi
+              cp "$BIN" /cli/openshell && chmod 0755 /cli/openshell
+              /cli/openshell --version || {
+                echo "ERROR: the CLI will not run in this image." >&2; exit 1; }
+          resources:
+            requests: {cpu: 20m, memory: 96Mi}
+            limits: {cpu: "1", memory: 512Mi}
+      containers:
+        - name: provision
+          image: {{ .Values.images.cli | quote }}
+          volumeMounts:
+            - name: cli
+              mountPath: /cli
+            - name: home
+              mountPath: /work
+            - name: policies
+              mountPath: /policies
+              readOnly: true
+            - name: agentcfg
+              mountPath: /agentcfg
+              readOnly: true
+          env:
+            - name: HOME
+              value: /work
+            - name: GW_URL
+              value: {{ $gw | quote }}
+            # Scopes EVERY command below. `--workspace` is a global flag with
+            # this environment variable (openshell-cli main.rs at v0.1.9), so
+            # it does not have to be repeated per invocation -- and it cannot
+            # be forgotten on one of them, which would silently operate on the
+            # `default` workspace instead of the tenant's.
+            - name: OPENSHELL_WORKSPACE
+              value: {{ $ws | quote }}
+            - name: TENANT_NS
+              value: {{ include "openshellTenant.ns" . | quote }}
+            - name: SANDBOX_IMAGE
+              value: {{ .Values.openshell.sandboxImage | quote }}
+            - name: WAIT_POLLS
+              value: {{ .Values.openshell.waitPolls | quote }}
+            # The live MaaS key. It is here ONLY so that `--env-from` can read
+            # it out of this process's environment and hand it to the gateway
+            # without it ever appearing in the CLI's argv -- so not in `ps`,
+            # not in the gateway access log, and not in any file in the
+            # sandbox. Nothing below echoes it.
+            - name: MAAS_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.maas.keySecretName | quote }}
+                  key: api-key
+          command:
+            - /bin/bash
+            - -c
+            - |
+              set -uo pipefail
+              export PATH=/cli:$PATH
+              FAILED=0
+              note() { echo "  $*"; }
+              fail() { echo "ERROR: $*" >&2; FAILED=1; }
+
+              # ---- 0. reach the gateway, with a positive control ----------
+              #
+              # A POSITIVE CONTROL FIRST, because this repo's rule is that an
+              # empty or failing result has meant five different things. If
+              # `workspace list` cannot run at all, that is a connectivity or
+              # version problem and must NOT be reported as "the workspace is
+              # missing".
+              echo "registering gateway ${GW_URL}"
+              openshell gateway remove platform >/dev/null 2>&1 || true
+              if ! openshell gateway add "$GW_URL" --name platform --local; then
+                echo "ERROR: could not register the gateway." >&2
+                exit 1
+              fi
+              if ! openshell workspace list -o json >/tmp/ws.json 2>/tmp/ws.err; then
+                echo "ERROR: the gateway is registered but will not answer." >&2
+                echo "This is connectivity, RBAC or a CLI/gateway version gap --" >&2
+                echo "NOT a missing workspace. A 0.0.x CLI against a 0.1.x" >&2
+                echo "gateway fails here with 'missing authorization header'." >&2
+                sed 's/^/  /' /tmp/ws.err >&2
+                exit 1
+              fi
+              note "gateway answers; $(wc -l </tmp/ws.json) lines of workspace JSON"
+
+              # ---- 1. the workspace --------------------------------------
+              echo "workspace ${OPENSHELL_WORKSPACE}  (tenant ${TENANT_NS})"
+              {{- if ne $ws (include "openshellTenant.ns" .) }}
+              note "NAME DERIVED: the namespace is longer than the gateway's"
+              note "19-character workspace limit, so it was hashed. See _helpers.tpl."
+              {{- end }}
+              if openshell workspace get "$OPENSHELL_WORKSPACE" >/dev/null 2>&1; then
+                note "already exists, reusing it"
+              else
+                openshell workspace create --name "$OPENSHELL_WORKSPACE" \
+                  --label "demo.redhat.com/application=openclaw-on-openshift" \
+                  --label "tenant=${TENANT_NS}" \
+                  || fail "could not create workspace ${OPENSHELL_WORKSPACE}"
+                # Verify rather than trusting the exit code.
+                openshell workspace get "$OPENSHELL_WORKSPACE" >/dev/null 2>&1 \
+                  || { echo "ERROR: workspace ${OPENSHELL_WORKSPACE} absent after create." >&2; exit 1; }
+                note "created"
+              fi
+
+              # ---- 2. the sandboxes --------------------------------------
+              {{- range .Values.openshell.sandboxes }}
+              S={{ .name | quote }}
+              POLICY=/policies/{{ .policy }}
+              DIVISION={{ .division | quote }}
+              echo "sandbox ${S}  (policy {{ .policy }})"
+
+              if [ ! -s "$POLICY" ]; then
+                fail "${S}: policy file ${POLICY} is missing or empty"
+              else
+              if openshell sandbox get "$S" >/dev/null 2>&1; then
+                note "already exists, reusing it"
+              else
+                # --detach: start the canonical main process WITHOUT attaching.
+                # Without it the CLI waits on a shell and this Job never ends.
+                # --env-from: the key travels from this process's environment,
+                # never through argv.
+                openshell sandbox create \
+                  --name "$S" \
+                  --from "$SANDBOX_IMAGE" \
+                  --policy "$POLICY" \
+                  --detach \
+                  --env-from MAAS_API_KEY \
+                  --env "OPENCLAW_SANDBOX_NAME=${S}" \
+                  --env "OPENCLAW_SANDBOX_DIVISION=${DIVISION}" \
+                  --env "HOME=/sandbox" \
+                  --label "demo.redhat.com/application=openclaw-on-openshift" \
+                  --label "tenant=${TENANT_NS}" \
+                  --label "agent=openclaw" \
+                  --label "posture={{ .name }}" \
+                  || fail "${S}: could not create"
+              fi
+
+              # ---- wait for it to be usable ------------------------------
+              #
+              # READINESS IS PROVED FUNCTIONALLY, not by reading a phase
+              # column. The reference script awk'd the last column of
+              # `sandbox list` after stripping ANSI escapes -- which depends
+              # on the table layout AND on the colouring, both of which are
+              # presentation. `exec -- true` either works or does not, and it
+              # tests the thing that actually matters.
+              READY=no
+              for i in $(seq 1 "$WAIT_POLLS"); do
+                if openshell sandbox exec --name "$S" --no-login-shell -- true >/dev/null 2>&1; then
+                  READY=yes; break
+                fi
+                [ "$i" = "1" ] && note "waiting to become usable"
+                sleep 10
+              done
+              if [ "$READY" != "yes" ]; then
+                fail "${S}: never became usable after $((WAIT_POLLS*10))s"
+                note "last known state:"
+                openshell sandbox get "$S" -o json 2>&1 | sed 's/^/    /' | head -30
+              else
+                note "usable"
+
+                # Re-apply the policy even when reusing: idempotent, it proves
+                # the policy the sandbox is RUNNING is the one this chart
+                # published, and it exercises the hot-load path the demo uses.
+                openshell policy set --policy "$POLICY" --wait --timeout 120 "$S" >/dev/null 2>&1 \
+                  || fail "${S}: policy set reported a problem"
+                note "policy applied"
+
+                # THE CONFIG IS WRITTEN ON EVERY RUN, not only at create, for
+                # the same reason the policy is re-applied: a sandbox is reused
+                # across syncs, so writing it once at create would freeze the
+                # model, the MaaS base URL and the MCP server list at whatever
+                # they were the day the sandbox was first made. Changing
+                # maas.model would then move the ConfigMap and the Job name and
+                # still leave every existing sandbox on the old config, with
+                # nothing reporting a difference.
+                # FILES GO IN OVER `exec`, NOT OVER `sandbox upload`.
+                #
+                # `openshell sandbox upload` uses an SSH transport and needs an
+                # ssh client in THIS pod. The openshift/cli image has none, so
+                # every upload fails with
+                #   upload SSH transport failed: No such file or directory
+                #   (os error 2)
+                # and, at create time, with the even more misleading
+                #   failed to inspect upload destination '/sandbox/...'
+                # which reads as a missing directory. Before that it shells out
+                # to `git rev-parse` for ignore filtering, so without
+                # --no-git-ignore it fails on absent git first. None of it is
+                # about the destination. Upstream's own dashboard hit the same
+                # wall and notes that the SDK's Files() client is unusable
+                # because its SSH transport reports itself unavailable.
+                #
+                # base64 over `exec` needs nothing but a shell and coreutils,
+                # which the sandbox image has. The payload is a few KB, far
+                # inside the gateway's 1 MiB message limit, and base64's
+                # alphabet is shell-safe inside single quotes.
+                put_file() {
+                  local src="$1" dst="$2" b64 want got
+                  b64=$(base64 "$src" | tr -d '\n') || { fail "${S}: cannot read ${src}"; return 1; }
+                  want=$(wc -c < "$src" | tr -d ' ')
+                  openshell sandbox exec --name "$S" --no-login-shell -- sh -c \
+                    "mkdir -p \"$(dirname "$dst")\" && printf %s '${b64}' | base64 -d > \"${dst}\"" \
+                    >/dev/null 2>&1 || { fail "${S}: could not write ${dst}"; return 1; }
+                  # EXACT LENGTH, not `test -s`. The redirect truncates first,
+                  # so a stream that dies midway leaves a SHORT but non-empty
+                  # file: `test -s` passes, the hook reports "config written",
+                  # and the agent then fails on half a JSON object at demo
+                  # time. Comparing the byte count makes a partial write as
+                  # loud as no write at all. wc is in every image here; a
+                  # checksum tool is not guaranteed to be.
+                  got=$(openshell sandbox exec --name "$S" --no-login-shell -- \
+                    sh -c "wc -c < \"${dst}\"" 2>/dev/null | tr -d ' \r\n')
+                  if [ "${got:-}" != "$want" ]; then
+                    fail "${S}: ${dst} is ${got:-0} bytes, expected ${want}"; return 1
+                  fi
+                }
+                cfg_ok=1
+                put_file /agentcfg/openclaw.json    /sandbox/.openclaw/openclaw.json || cfg_ok=0
+                put_file /agentcfg/sandbox-init.sh  /sandbox/.sandbox-init.sh || cfg_ok=0
+                put_file /agentcfg/HEARTBEAT.md     /sandbox/.openclaw/workspace/HEARTBEAT.md || cfg_ok=0
+                [ "$cfg_ok" = "1" ] && note "config written" || note "config INCOMPLETE (see errors above)"
+
+                # STRIP THE INHERITED SETGID BIT, or the agent cannot keep
+                # session history.
+                #
+                # OpenShift's fsGroup handling leaves /sandbox at mode 2775
+                # (root:<fsGroup>), and setgid on a directory is INHERITED by
+                # every directory created under it. So when openclaw creates
+                # its own private secret directory with mode 700, the kernel
+                # adds the inherited bit and it lands as 2700 -- and openclaw
+                # refuses it:
+                #   history failed: Private secret directory
+                #   "/sandbox/.openclaw/agents/default/agent" has insecure
+                #   permissions 2700.
+                # The TUI then starts but repeats "session history not ready"
+                # forever, which reads like a gateway problem and is not one.
+                #
+                # Clearing setgid on the tree openclaw owns is enough: /sandbox
+                # itself is root-owned and cannot be chmod'ed from here, but a
+                # directory only inherits from its immediate parent, so once
+                # .openclaw is clean everything openclaw creates under it is
+                # created clean. The second find repairs any secret directory
+                # already created with the bit, since mkdir has already run by
+                # the time a sandbox is reused.
+                openshell sandbox exec --name "$S" --no-login-shell -- sh -c '
+                  find /sandbox/.openclaw -type d -exec chmod g-s {} + 2>/dev/null
+                  find /sandbox/.openclaw -type d -name agent -exec chmod 700 {} + 2>/dev/null
+                  exit 0' >/dev/null 2>&1 \
+                  || fail "${S}: could not clear setgid under /sandbox/.openclaw"
+
+                # Wire the login environment into both rc files: a login shell
+                # reads .profile, an interactive non-login shell reads .bashrc.
+                openshell sandbox exec --name "$S" --no-login-shell -- sh -c '
+                  for f in /sandbox/.bashrc /sandbox/.profile; do
+                    grep -q sandbox-init.sh "$f" 2>/dev/null \
+                      || printf "\n[ -f /sandbox/.sandbox-init.sh ] && . /sandbox/.sandbox-init.sh\n" >> "$f"
+                  done' >/dev/null 2>&1 \
+                  || fail "${S}: could not wire the login environment"
+              fi
+              fi
+              {{- end }}
+
+              # ---- 3. verify, then exit ----------------------------------
+              #
+              # A green Argo Application is not evidence that anything
+              # happened, so every claim below is measured here.
+              echo
+              echo "verification"
+              {{- range .Values.openshell.sandboxes }}
+              S={{ .name | quote }}
+              # The config has to be non-empty AND parseable by the agent that
+              # will read it; `openclaw --version` proves the binary resolves
+              # through the login shell the viewer will actually use.
+              if ! openshell sandbox exec --name "$S" -- test -s /sandbox/.openclaw/openclaw.json >/dev/null 2>&1; then
+                fail "${S}: /sandbox/.openclaw/openclaw.json is missing or empty"
+              else
+                note "${S}: config present"
+              fi
+              V=$(openshell sandbox exec --name "$S" -- openclaw --version 2>&1 | tr -d '\r' | tail -1)
+              case "$V" in
+                ""|*nsupported*|*"not found"*|*rror*)
+                    fail "${S}: openclaw does not run inside the sandbox: ${V:-<no output>}" ;;
+                *)  note "${S}: openclaw ${V}" ;;
+              esac
+              # DOES OPENCLAW ACCEPT THE CONFIG? `--version` never reads it and
+              # `openclaw doctor` does not report schema errors either, so both
+              # pass over a config the agent cannot load. This shipped once in
+              # exactly that state: a file that was present, non-empty and valid
+              # JSON5, which the 2026.9.8 CLI then rejected on one unrecognized
+              # key -- so the first thing a viewer saw in the Console terminal
+              # was "Config invalid. Run `openclaw doctor --fix`".
+              #
+              # HOME is set explicitly because openclaw resolves its config as
+              # $HOME/.openclaw/openclaw.json. The Console terminal starts with
+              # HOME=/sandbox, but a plain exec can land with HOME=/, where
+              # `config validate` reports "Config file not found" and says
+              # nothing about the file this hook just wrote.
+              CV=$(openshell sandbox exec --name "$S" -- \
+                     env HOME=/sandbox openclaw config validate 2>&1 | tr -d '\r')
+              case "$CV" in
+                *"Config valid"*) note "${S}: config validates" ;;
+                *) fail "${S}: openclaw REJECTS its config:"
+                   printf '%s\n' "$CV" | sed 's/^/      /' >&2 ;;
+              esac
+              # No setgid anywhere under .openclaw. A single directory carrying
+              # the inherited bit is enough to break session history, and the
+              # TUI reports it as "session history not ready" rather than as a
+              # permission problem.
+              SG=$(openshell sandbox exec --name "$S" --no-login-shell -- \
+                     sh -c 'find /sandbox/.openclaw -type d -perm -2000 2>/dev/null | wc -l' \
+                     2>/dev/null | tr -d ' \r')
+              case "${SG:-x}" in
+                0) note "${S}: no setgid under /sandbox/.openclaw" ;;
+                x) fail "${S}: could not check directory modes under /sandbox/.openclaw" ;;
+                *) fail "${S}: ${SG} directory(ies) under /sandbox/.openclaw still carry setgid; openclaw will refuse its secret dir" ;;
+              esac
+              # The key must be in the sandbox environment, but must NOT be
+              # echoed. Length only.
+              KL=$(openshell sandbox exec --name "$S" -- sh -c 'printf %s "${MAAS_API_KEY:-}" | wc -c' 2>/dev/null | tr -d ' \r')
+              case "${KL:-0}" in
+                ''|0) fail "${S}: MAAS_API_KEY is not set in the sandbox" ;;
+                *)    note "${S}: MAAS_API_KEY present (${KL} bytes)" ;;
+              esac
+              {{- end }}
+
+              echo
+              openshell sandbox list 2>/dev/null | sed 's/^/  /'
+
+              if [ "$FAILED" != "0" ]; then
+                echo >&2
+                echo "ERROR: tenant ${TENANT_NS} was not fully provisioned." >&2
+                echo "Read the lines above; this hook exits non-zero on purpose so" >&2
+                echo "the Application does not go green over work that did not happen." >&2
+                exit 1
+              fi
+              echo "tenant ${TENANT_NS} provisioned: workspace ${OPENSHELL_WORKSPACE}"
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: "1", memory: 512Mi}
