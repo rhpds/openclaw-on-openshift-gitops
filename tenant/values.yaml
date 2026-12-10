@@ -70,7 +70,14 @@ seat:
   # Claw CR, and components/openshell-tenant publishes the claw and its
   # Console. See components/seat/values.yaml for what it costs and why it is
   # a cutover setting rather than a per-seat choice.
-  sandboxed: false
+  # TEST BRANCH DEFAULT: true. On rhpds main this is false, because the
+  # cutover is a deliberate per-cluster decision. This branch exists to order
+  # a cluster that comes up fully sandboxed with no manual patching, so every
+  # tenant exercises the OpenShell path from the first sync.
+  #
+  # Do NOT merge this flip without deciding it separately from the broker and
+  # metrics commits below it.
+  sandboxed: true
   # Derived from claws.namespace when empty. Overriding is for running
   # this chart by hand outside a tenant order.
   namespace: ""
