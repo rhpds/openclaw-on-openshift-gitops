@@ -303,13 +303,27 @@ spec:
               # A namespace with both (mid-cutover) yields two rows; the second
               # overwrites nothing, so prefer `audience` and skip the console
               # Route when one is already recorded for that namespace.
+              #
+              # AND THE HOST MUST LOOK LIKE A SEAT. The PLATFORM admin Console
+              # in the openshell namespace is ALSO named `openshell-console`,
+              # so a name-only match registers the presenter dashboard as a
+              # seat. It is worse than one junk row: it sorts first, and
+              # broker-pg takes the audience id from routes[0] --
+              #   routes[0].public_host.match(/^claw-([a-z0-9]+)-/)
+              # -- which openshell-console-openshell does not match, so
+              # audience_id comes back null and the shared /<code> URL dies
+              # for every tenant. Measured on cluster-fk7xj with 10 tenants:
+              # 11 routes registered, audience_id None.
+              #
+              # Filtering on the host shape rather than the namespace keeps
+              # this correct however the platform Console is renamed later.
               done < <( { oc get route -A --field-selector "metadata.name=${ROUTE_NAME}" \
                             -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.spec.host}{"\n"}{end}' \
                             2>/dev/null || true
                           oc get route -A --field-selector "metadata.name=${SANDBOX_ROUTE_NAME}" \
                             -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.spec.host}{"\n"}{end}' \
                             2>/dev/null || true
-                        } | awk '!seen[$1]++')
+                        } | awk '$2 ~ /^claw-[a-z0-9]+-/ && !seen[$1]++')
 
               if [ "$n" -eq 0 ]; then
                 echo "ERROR: found no '$ROUTE_NAME' routes in any namespace," >&2
