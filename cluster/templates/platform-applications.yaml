@@ -365,6 +365,8 @@ spec:
           retentionDays: {{ .Values.components.observability.retentionDays }}
           mlflowStandalone: {{ .Values.components.observability.mlflowStandalone }}
           mlflowRhoai: {{ .Values.components.observability.mlflowRhoai }}
+          maasUsageMetrics:
+            enabled: {{ .Values.components.observability.maasUsageMetrics }}
         storage:
           className: {{ .Values.storage.className }}
   destination:

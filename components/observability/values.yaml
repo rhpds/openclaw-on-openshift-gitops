@@ -4,6 +4,26 @@ observability:
   mlflowStandalone: true
   mlflowRhoai: true
 
+  # What makes the MaaS usage dashboards non-empty. See
+  # templates/maas-usage-metrics-job.yaml for why two switches AND a label
+  # are all required, and why a healthy monitoring stack proves nothing.
+  maasUsageMetrics:
+    enabled: true
+    kuadrantNamespace: "kuadrant-system"
+    maasNamespace: "models-as-a-service"
+    tenantConfig: "default-tenant"
+    # kind:name:namespace. Kuadrant creates these once observability is on;
+    # the RHOAI collector only scrapes the ones carrying
+    # monitoring.opendatahub.io/scrape=true. Absent entries are skipped, so
+    # listing one a given cluster does not have is harmless.
+    monitors:
+      - "podmonitor:kuadrant-limitador-monitor:kuadrant-system"
+      - "servicemonitor:kuadrant-authorino-monitor:kuadrant-system"
+      - "podmonitor:istio-pod-monitor:openshift-ingress"
+      - "servicemonitor:limitador-operator-monitor:openshift-operators"
+      - "servicemonitor:authorino-operator-monitor:openshift-operators"
+      - "servicemonitor:limitador-metrics:redhat-ods-monitoring"
+
   loki:
     enabled: true
     namespace: "openshift-logging"

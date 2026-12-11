@@ -395,6 +395,13 @@ components:
     # OTLP ingest (/v1/traces 404s), so it does not replace the standalone.
     mlflowRhoai: true
 
+    # Turn on Kuadrant observability + MaaS telemetry and label the monitors
+    # the RHOAI collector scrapes. Without it the Observe & monitor MaaS
+    # usage dashboards are empty on a cluster where every component is
+    # healthy, because the metric is never produced at all. Measured on
+    # cluster-z5spv 2026-12-08.
+    maasUsageMetrics: true
+
   # The gen-ai-aa-mcp-servers ConfigMap. Platform-level: ONE list
   # cluster-wide, so it registers a single seat as exemplar rather than
   # N x 3 near-identical entries. Wave 20.
