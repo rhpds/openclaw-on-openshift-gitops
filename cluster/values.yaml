@@ -401,6 +401,11 @@ components:
     # healthy, because the metric is never produced at all. Measured on
     # cluster-z5spv 2026-12-08.
     maasUsageMetrics: true
+    # Log COLLECTION: the Cluster Logging Operator, Vector and a
+    # ClusterLogForwarder. Separate from the LokiStack, which is only the
+    # store -- with this off, Loki is Ready, the console Logs tab is there,
+    # and every query returns "No datapoints found". Seen on cluster-fk7xj.
+    logging: true
 
   # The gen-ai-aa-mcp-servers ConfigMap. Platform-level: ONE list
   # cluster-wide, so it registers a single seat as exemplar rather than
