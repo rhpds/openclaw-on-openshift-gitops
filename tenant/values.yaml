@@ -68,9 +68,22 @@ seat:
   # Run this tenant's claw inside an OpenShell sandbox instead of on the
   # claw-operator. ONE KNOB for both Applications: the seat chart skips its
   # Claw CR, and components/openshell-tenant publishes the claw and its
-  # Console. See components/seat/values.yaml for what it costs and why it is
-  # a cutover setting rather than a per-seat choice.
-  sandboxed: false
+  # Console. See components/seat/values.yaml for what it costs.
+  #
+  # TRUE IS NOW THE DEFAULT, because the claw-operator path is gone --
+  # Natale, 11 Dec 2026. This is no longer a cutover flag with two
+  # supported sides: false remains only for comparing against the old
+  # shape, and nothing is being kept working on that side.
+  #
+  # FLIPPING IT ON A LIVE TENANT IS DESTRUCTIVE IN BOTH DIRECTIONS.
+  # false -> true prunes the operator claw and provisions a sandbox from
+  # scratch, so the attendee's conversation history and workspace go with
+  # it. true -> false is WORSE: the openshell Application carries
+  # prune: false, so its Console and Route are left behind while the seat
+  # chart creates a Claw CR beside them -- two URLs for one attendee, one
+  # of them unsandboxed. That is the exact failure this knob exists to
+  # prevent, so do not flip a running fleet back.
+  sandboxed: true
   # Derived from claws.namespace when empty. Overriding is for running
   # this chart by hand outside a tenant order.
   namespace: ""

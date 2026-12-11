@@ -181,7 +181,19 @@ stringData:
   api-key: {{ .Values.claws.models.apiToken | quote }}
 {{- end }}
 
-{{- if .Values.components.seatRuntime.enabled }}
+{{/*
+NOT RENDERED FOR A SANDBOXED TENANT, and with seat.sandboxed now defaulting
+true that means not rendered by default.
+
+Every hook in this Application does `oc exec deployment/instance -n <ns> -c
+gateway`, and a sandboxed tenant has no `instance` Deployment -- the seat
+chart skips the Claw CR that would create it. The hooks would retry against
+nothing and leave claws-<tenant>-runtime Degraded on a tenant that is
+working perfectly. components/openshell-tenant seeds the same skills and
+templates into the sandbox instead, and the sandbox's heartbeat is handled
+by its own agent config.
+*/}}
+{{- if and .Values.components.seatRuntime.enabled (not .Values.seat.sandboxed) }}
 ---
 apiVersion: argoproj.io/v1alpha1
 kind: Application
