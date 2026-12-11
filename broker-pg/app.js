@@ -33,6 +33,32 @@ const RATE_LIMIT_HTML = fs.readFileSync(
   'utf8'
 );
 
+// WHO TOOK A SEAT, AND WHETHER THEY MEANT TO.
+//
+// Any cookie-less GET of the audience URL consumes a seat, and until now the
+// pool recorded no trace of who did it. On cluster-fk7xj three seats were
+// assigned while only one was ever opened in a browser -- almost certainly a
+// chat client unfurling the link, which fetches the URL, takes a seat and
+// never follows the 302. Without this line that is indistinguishable from
+// three attendees arriving, and the only fix anyone can see is /admin/reset.
+//
+// req.ip is the real client because `trust proxy` is set above; without it
+// every visit would read as the router's address. The user-agent is what
+// separates a prefetch bot from a person. The cookie value is NEVER logged --
+// it is the session credential.
+function logVisit(kind, req, route) {
+  // Attacker-controlled: strip quotes and anything non-printable so a crafted
+  // header cannot forge extra log lines or fields.
+  const ua = (req.get('user-agent') || '-')
+    .replace(/[^\x20-\x7e]/g, '')
+    .replace(/"/g, "'")
+    .slice(0, 120);
+  console.log(
+    `[visit] ${kind} ip=${req.ip} path=${req.originalUrl} ` +
+    `slot=${route ? route.id : '-'} host=${route ? route.public_host : '-'} ua="${ua}"`
+  );
+}
+
 function createApp({ db, cookieDomain, trustProxy, routesCsvPath, statusKey, rateLimit: rateLimitOpts }) {
   const app = express();
   const asyncRoute = (handler) => (req, res, next) =>
@@ -49,6 +75,7 @@ function createApp({ db, cookieDomain, trustProxy, routesCsvPath, statusKey, rat
     if (existingCookie) {
       const assignment = await db.findAssignment(existingCookie);
       if (assignment) {
+        logVisit('returning', req, assignment);
         return res.redirect(302, `https://${assignment.public_host}${assignment.token_fragment || ''}`);
       }
     }
@@ -189,6 +216,7 @@ function createApp({ db, cookieDomain, trustProxy, routesCsvPath, statusKey, rat
     if (existingCookie) {
       const assignment = await db.findAssignment(existingCookie);
       if (assignment) {
+        logVisit('returning', req, assignment);
         return res.redirect(302, `https://${assignment.public_host}${assignment.token_fragment || ''}`);
       }
     }
@@ -198,8 +226,10 @@ function createApp({ db, cookieDomain, trustProxy, routesCsvPath, statusKey, rat
     const route = await db.assignRoute(cookieValue);
 
     if (!route) {
+      logVisit('full-house', req, null);
       return res.status(503).send(FULL_HOUSE_HTML);
     }
+    logVisit('assigned', req, route);
 
     const cookieOpts = {
       path: '/',
