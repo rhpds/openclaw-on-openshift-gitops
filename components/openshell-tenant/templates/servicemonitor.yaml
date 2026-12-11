@@ -98,17 +98,28 @@ metadata:
     argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
 spec:
   endpoints:
+    # NO authorization BLOCK, DELIBERATELY. The gateway does require a bearer
+    # token, but a ServiceMonitor cannot deliver one on this stack: the OTel
+    # target allocator distributes scrape configs to collectors over HTTP and
+    # therefore REDACTS inline credentials to the literal string "<secret>".
+    # The collector sends `Authorization: Bearer <secret>`, the gateway reads
+    # a malformed bearer and answers 400, and nothing logs a cause.
+    #
+    # Measured on cluster-fk7xj: the allocator's own /scrape_configs reported
+    # credentials of length 8, and sending a deliberately malformed bearer by
+    # hand reproduced the same 400 while a correct one returned 200.
+    #
+    # RHOAI's own monitors avoid this with credentials_file -- a PATH, which
+    # is safe to ship over HTTP -- pointing at the collector's ServiceAccount
+    # token. That does not help here: the gateway rejects the collector's SA
+    # token with 401 (it accepts only the token it minted), and ten per-tenant
+    # Secrets cannot be mounted into one shared collector.
+    #
+    # So the proxy holds the credential instead and attaches it itself, on a
+    # port the Route does not expose. See templates/console.yaml.
     - interval: {{ .Values.metrics.interval | quote }}
-      port: http
+      port: metrics
       path: /api/diagnostics/prometheus
-      # The gateway answers 401 without this -- verified against the live
-      # Route, where the same request returns 200 with the header and the
-      # Control UI's own JSON without it.
-      authorization:
-        type: Bearer
-        credentials:
-          name: {{ .Values.console.tokenSecretName | quote }}
-          key: token
   selector:
     matchLabels:
       app: openshell-console-proxy

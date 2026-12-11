@@ -90,6 +90,40 @@ data:
         default upgrade;
         ''      close;
       }
+      {{- if .Values.metrics.enabled }}
+      # METRICS LISTENER, DELIBERATELY NOT 8080.
+      #
+      # The Route points at 8080, so anything served there is on the public
+      # internet. This port is never routed and the NetworkPolicy admits only
+      # the collector's namespace, which is what makes it safe to attach the
+      # gateway token to requests arriving here.
+      #
+      # WHY THE TOKEN IS INJECTED HERE RATHER THAN CARRIED BY THE SCRAPE. A
+      # ServiceMonitor cannot carry a bearer token on this stack at all: the
+      # OTel target allocator hands scrape configs to collectors over HTTP, so
+      # it REDACTS credentials to the literal string "<secret>". The collector
+      # then sends `Authorization: Bearer <secret>`, the gateway reads that as
+      # a malformed bearer and answers 400, and the only symptom is a scrape
+      # error with an empty body. Measured on cluster-fk7xj: the allocator's
+      # own /scrape_configs reported a credential of length 8, and sending a
+      # deliberately malformed bearer by hand reproduced the same 400.
+      #
+      # components/seat has the same ServiceMonitor shape for the operator
+      # path, so per-seat metrics have never worked there either.
+      #
+      # ${METRICS_TOKEN} is substituted at container start from the mounted
+      # Secret -- see the initContainer. It is NOT in this ConfigMap.
+      server {
+        listen 8081;
+        location = /api/diagnostics/prometheus {
+          proxy_pass http://{{ $upstream }};
+          proxy_set_header Host {{ $gwHost }};
+          proxy_http_version 1.1;
+          proxy_set_header Authorization "Bearer ${METRICS_TOKEN}";
+        }
+        location / { return 404; }
+      }
+      {{- end }}
       server {
         listen 8080;
         # Belt and braces. nginx cannot carry gRPC over an HTTP/1.1 upstream
@@ -141,18 +175,56 @@ spec:
         demo.redhat.com/application: "openclaw-on-openshift"
         app: openshell-console-proxy
     spec:
+      {{- if .Values.metrics.enabled }}
+      # Substitutes ${METRICS_TOKEN} into the config from the mounted Secret,
+      # so the credential never lands in the ConfigMap or in git. envsubst is
+      # not in the nginx image, so this uses sed with a delimiter the token
+      # cannot contain (it is hex).
+      initContainers:
+        - name: render-conf
+          image: {{ .Values.console.image | quote }}
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -eu
+              sed "s|\${METRICS_TOKEN}|$(cat /etc/metrics-token/token)|" \
+                /etc/nginx-custom/nginx.conf > /etc/nginx-rendered/nginx.conf
+              echo "rendered nginx.conf with the metrics token"
+          volumeMounts:
+            - name: conf
+              mountPath: /etc/nginx-custom
+              readOnly: true
+            - name: metrics-token
+              mountPath: /etc/metrics-token
+              readOnly: true
+            - name: rendered
+              mountPath: /etc/nginx-rendered
+      {{- end }}
       containers:
         - name: nginx
           image: {{ .Values.console.image | quote }}
+          {{- if .Values.metrics.enabled }}
+          command: ["nginx", "-c", "/etc/nginx-rendered/nginx.conf", "-g", "daemon off;"]
+          {{- else }}
           command: ["nginx", "-c", "/etc/nginx-custom/nginx.conf", "-g", "daemon off;"]
+          {{- end }}
           ports:
             - name: http
               containerPort: 8080
+            {{- if .Values.metrics.enabled }}
+            - name: metrics
+              containerPort: 8081
+            {{- end }}
               protocol: TCP
           volumeMounts:
             - name: conf
               mountPath: /etc/nginx-custom
               readOnly: true
+            {{- if .Values.metrics.enabled }}
+            - name: rendered
+              mountPath: /etc/nginx-rendered
+            {{- end }}
             - name: tmp
               mountPath: /tmp
           # Small on purpose: this process rewrites one header. The claw it
@@ -182,6 +254,13 @@ spec:
             name: openshell-console-proxy
         - name: tmp
           emptyDir: {}
+        {{- if .Values.metrics.enabled }}
+        - name: metrics-token
+          secret:
+            secretName: {{ .Values.console.tokenSecretName | quote }}
+        - name: rendered
+          emptyDir: {}
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service
@@ -201,6 +280,12 @@ spec:
       port: 8080
       targetPort: http
       protocol: TCP
+    {{- if .Values.metrics.enabled }}
+    - name: metrics
+      port: 8081
+      targetPort: metrics
+      protocol: TCP
+    {{- end }}
 ---
 apiVersion: route.openshift.io/v1
 kind: Route
@@ -286,6 +371,19 @@ spec:
       ports:
         - port: 8080
           protocol: TCP
+    {{- if .Values.metrics.enabled }}
+    # The metrics port, and ONLY from the collector's namespace. Kept as a
+    # separate `from`/`ports` pair rather than widening the rule above: the
+    # router must not reach 8081 (it carries an injected credential) and the
+    # collector has no reason to reach 8080.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.metrics.collectorNamespace }}
+      ports:
+        - port: 8081
+          protocol: TCP
+    {{- end }}
   egress:
     - to:
         - namespaceSelector:
