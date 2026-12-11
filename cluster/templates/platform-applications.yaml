@@ -367,6 +367,8 @@ spec:
           mlflowRhoai: {{ .Values.components.observability.mlflowRhoai }}
           maasUsageMetrics:
             enabled: {{ .Values.components.observability.maasUsageMetrics }}
+          logging:
+            enabled: {{ .Values.components.observability.logging }}
         storage:
           className: {{ .Values.storage.className }}
   destination:
