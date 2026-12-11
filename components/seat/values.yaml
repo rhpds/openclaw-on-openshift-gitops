@@ -1,4 +1,25 @@
 seat:
+  # Run this seat's claw INSIDE AN OPENSHELL SANDBOX instead of on the
+  # claw-operator.
+  #
+  # With this on, the whole operator path is skipped for this seat -- no Claw CR,
+  # so none of the 13 objects the operator reconciles from it -- and
+  # components/openshell-tenant publishes the claw and its Console instead. The
+  # attendee gets one claw, and that claw is sandboxed, which is the point: the
+  # demo's claim and the thing attendees actually use stop being different
+  # things.
+  #
+  # OFF BY DEFAULT, AND THAT IS A CUTOVER SETTING, NOT A CHOICE TO MAKE PER
+  # SEAT. The intended end state is every seat sandboxed and the claw-operator
+  # retired; the flag exists so one seat can go first and be proven in anger
+  # while every other seat is untouched and one values line puts it back. It is
+  # not a supported two-path configuration, and it goes away with the operator.
+  #
+  # Turning it on for a seat that has an operator claw already DELETES that claw
+  # on the next sync, because the Claw CR stops rendering and the seat
+  # Application prunes. The sandbox's home is a different volume, so chat
+  # history does not come with it.
+  sandboxed: false
   index: "1"
   namespace: "agentic-user1"
   username: "agentic-user1"

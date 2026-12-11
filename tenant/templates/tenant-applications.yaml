@@ -54,6 +54,12 @@ spec:
           # flapping between two values.
           createNamespace: {{ .Values.seat.createNamespace }}
           createQuota: {{ .Values.seat.createQuota }}
+          # ONE KNOB, TWO APPLICATIONS. The seat chart reads this to skip the
+          # Claw CR and everything pointing at it; the openshell Application
+          # below reads the SAME value as console.enabled, so a seat can never
+          # end up with both an operator Console and a sandboxed one -- two
+          # URLs for one claw, one of them unsandboxed.
+          sandboxed: {{ .Values.seat.sandboxed }}
         cluster:
           appsDomain: {{ .Values.cluster.appsDomain | quote }}
         deployer:
@@ -405,3 +411,112 @@ spec:
         duration: 20s
         maxDuration: 2m
 {{- end }}
+
+{{- if .Values.components.openshellTenant.enabled }}
+---
+{{/*
+This tenant's OpenShell workspace and its two sandboxes.
+
+WAVE 3, alongside the broker registration, and for the same reason the broker
+is here: this is the one part of the tenant's deployment that touches a SHARED
+cluster resource -- the central gateway -- so when it fails it should fail
+visibly as itself. A tenant whose sandboxes were not provisioned is still a
+working tenant; it just has no sandboxed agents yet. Folding this into the seat
+would make that look like a broken seat.
+
+It must also come after seat-keys (wave 1): the hook mounts the maas-api-key
+Secret, and a Secret that does not exist yet is a pod stuck at
+CreateContainerConfigError, not a retry.
+
+The MaaS endpoint and host are forwarded RESOLVED, through the same helpers the
+seat uses, so the sandbox policy allowlists exactly the host the agent config
+dials. The component fails its own render if those two ever disagree.
+*/}}
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: {{ printf "claws-%s-openshell" $name | trunc 53 | trimSuffix "-" }}
+  namespace: {{ .Values.argocd.namespace }}
+  labels:
+    {{- include "tenant.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: {{ .Values.argocd.project }}
+  source:
+    repoURL: {{ include "tenant.repoURL" . }}
+    targetRevision: {{ include "tenant.revision" . }}
+    path: {{ include "tenant.componentPath" . }}components/openshell-tenant
+    helm:
+      valuesObject:
+        tenant:
+          namespace: {{ $ns | quote }}
+          name: {{ $name | quote }}
+        openshell:
+          namespace: {{ .Values.openshell.namespace | quote }}
+          gatewayService: {{ .Values.openshell.gatewayService | quote }}
+          gatewayPort: {{ .Values.openshell.gatewayPort }}
+          # Decides whether this tenant's namespace gets the sandbox
+          # ServiceAccount, Role, RoleBinding and SSH NetworkPolicy that the
+          # gateway needs in order to place a sandbox pod HERE rather than in
+          # the platform namespace. Must match the gateway's own mode.
+          workspaceMode: {{ .Values.openshell.workspaceMode | quote }}
+        maas:
+          # Resolved here, not re-derived there.
+          gatewayHost: {{ include "tenant.maasGatewayHost" . | quote }}
+          apiBase: {{ include "tenant.apiBase" . | quote }}
+          model: {{ .Values.maas.model | quote }}
+          contextWindow: {{ .Values.maas.contextWindow }}
+          contextTokens: {{ .Values.maas.contextTokens }}
+          maxTokens: {{ .Values.maas.maxTokens }}
+          keySecretName: {{ .Values.maas.keySecretName | quote }}
+        cluster:
+          # Needed for the Console's public Route host. Not previously
+          # forwarded, because nothing in this component had a public hostname.
+          appsDomain: {{ .Values.cluster.appsDomain | quote }}
+        console:
+          # The same knob the seat reads as seat.sandboxed. See there.
+          enabled: {{ .Values.seat.sandboxed }}
+          # AUDIENCE-SHAPED, and that is a broker requirement rather than a
+          # cosmetic one. broker-pg derives the audience id for the WHOLE room
+          # from the first route's hostname:
+          #   const match = routes[0].public_host.match(/^claw-([a-z0-9]+)-/)
+          # (broker-pg/app.js). The component's own default host is
+          # <namespace>-claw, which does not match, so a sandboxed seat
+          # registered under it would give the broker audienceId = null and
+          # take the shared /<code> URL down for every tenant.
+          #
+          # Built from the same two values the seat's audience Route uses --
+          # audience.code and the user code -- so an attendee cannot tell a
+          # sandboxed seat from an operator one, and the broker does not have
+          # to care which it handed out. Still ONE DNS label, so the default
+          # *.apps wildcard certificate still matches.
+          host: {{ printf "claw-%s-%s.%s" (include "tenant.userCode" .) (include "tenant.userCode" .) .Values.cluster.appsDomain | quote }}
+        tracing:
+          enabled: {{ .Values.tracing.enabled }}
+          # RESOLVED THROUGH THE SAME HELPER THE SEAT USES, so the sandboxed
+          # claw and the operator claw export to the same collector by
+          # construction rather than by two values that have to be kept equal.
+          endpoint: {{ include "tenant.traceEndpoint" . | quote }}
+          headers: ""
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: {{ $ns }}
+  syncPolicy:
+    automated:
+      # prune: false -- a sandbox is live state on another namespace's gateway.
+      # Pruning the ConfigMaps out from under a running sandbox would leave the
+      # sandbox up with no way to see the policy it is enforcing.
+      prune: false
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=false
+    retry:
+      limit: 3
+      backoff:
+        duration: 20s
+        factor: 2
+{{- end }}
+

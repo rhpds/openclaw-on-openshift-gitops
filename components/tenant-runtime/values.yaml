@@ -27,22 +27,33 @@ skills:
   # /quote was missing. So this VERIFIES after writing and retries,
   # rather than trusting that the write happened.
   inject: true
-  # Where the content comes from. It lives at the repo ROOT
-  # (workspace-templates/, claw_skills/), outside this chart, so Helm
+  # Where the content comes from. It lives under
+  # components/openshell-tenant/files/, outside THIS chart, so Helm here
   # cannot read it -- the Job fetches the repo archive at the revision
   # Argo is syncing. One canonical copy, no drift.
+  #
+  # IT USED TO BE AT THE REPO ROOT and was moved, because the sandboxed
+  # path needs the same content at RENDER time and Helm can only read
+  # files inside its own chart directory. Moving beat the alternatives:
+  # a second copy is what this repo forbids, and making the sandbox hook
+  # fetch the same ~81MB archive would pay twice for content that can
+  # simply be read. The owner chart is openshell-tenant; this chart still
+  # fetches it from the archive because the operator path writes into a
+  # running pod rather than rendering a ConfigMap.
   repoUrl: "https://github.com/rhpds/openclaw-on-openshift-gitops"
   revision: "main"
   # Only quote-builder is seeded today; claw_skills/ holds others that
   # belong to different demos.
   names:
     - quote-builder
-  # Paths INSIDE the repo archive. They are not both at the root:
-  # claw_skills/ is, workspace-templates/ is under clawoperator-openclaw/.
-  # Assuming otherwise produced "workspace-templates missing from the
-  # archive" while the URL was perfectly correct.
-  templatesPath: "workspace-templates"
-  skillsPath: "claw_skills"
+  # Paths INSIDE the repo archive. Both now sit under one directory, which
+  # they did not always -- an earlier layout had claw_skills/ at the root
+  # and workspace-templates/ under clawoperator-openclaw/, and assuming
+  # otherwise produced "workspace-templates missing from the archive"
+  # while the URL was perfectly correct. If a fetch reports content
+  # missing, check these two values before suspecting the URL.
+  templatesPath: "components/openshell-tenant/files/workspace-templates"
+  skillsPath: "components/openshell-tenant/files/claw_skills"
 
 # Where the gateway keeps its workspace inside the pod.
 paths:

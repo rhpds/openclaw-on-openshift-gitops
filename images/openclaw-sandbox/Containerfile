@@ -1,0 +1,103 @@
+# The OpenClaw agent image the OpenShell sandboxes run.
+#
+# Adapted from red-hat-data-services/agentic-starter-kits,
+# agents/openclaw/deployment/Containerfile.openshell -- the only OpenShell-aware
+# OpenClaw recipe anyone has run, tested there on OpenShell v0.1.2 / OpenShift
+# 4.22. Changes from that original are marked FEDAURA/GITOPS below.
+#
+# WHY A PRE-BAKED IMAGE AND NOT AN INSTALL AT RUNTIME. `npm install -g openclaw`
+# unpacks 307MB across ~21k files. Doing that inside a sandbox on a demo day
+# puts npm, nodejs.org and ~3 minutes on the critical path of every seat. The
+# same reasoning as fedaura's opencode-v2 image.
+#
+# Build, push and MAKE PUBLIC (a new Quay repo is private, and a private image
+# here fails as a sandbox that never reaches Ready -- not as a registry error):
+#
+#   podman build --platform linux/amd64 \
+#     -t quay.io/rcarrata/openclaw-openshell:openclaw-2026.9.8 \
+#     -f images/openclaw-sandbox/Containerfile images/openclaw-sandbox
+#   podman push quay.io/rcarrata/openclaw-openshell:openclaw-2026.9.8
+#   curl -X POST -H "Authorization: Bearer $QUAY_TOKEN" \
+#     -H 'Content-Type: application/json' -d '{"visibility":"public"}' \
+#     https://quay.io/api/v1/repository/rcarrata/openclaw-openshell/changevisibility
+#
+# Then VERIFY by running the image, not by trusting the tag -- see
+# images/openclaw-sandbox/README.md.
+
+# GITOPS: pinned by digest, not :latest. This repo has already been burned once
+# by a tag whose content changed under it (see images.fantacoPrefix in
+# cluster/values.yaml): matching names and tags say nothing about content.
+# sha256:663ff539... is the 2026-06-11 build, amd64, User 1001, WorkingDir
+# /sandbox, Cmd ["bash"].
+FROM quay.io/hmoghani/openshell-base@sha256:663ff53941b7442c26f31af2922553d7a80896583517db69740a7bed76625f42
+
+USER 0
+
+# Node.js runtime (official nodejs.org build, checksum verified).
+# OpenClaw 2026.9.x requires Node.js 24.16 or newer and a node:sqlite that is
+# WAL-reset-safe (SQLite 3.51.3+, 3.50.7+, or 3.44.6+). The UBI 10 Node.js
+# packages link the system SQLite 3.46.1, which OpenClaw refuses to run on.
+# The official build bundles a current SQLite.
+#
+# IT MATTERS THAT THIS LANDS IN /usr/local. The sandbox policy's `binaries:`
+# list names the path the SUPERVISOR resolves, and that is the node binary --
+# `openclaw` is a .mjs with a `#!/usr/bin/env node` shebang, so the kernel
+# never reports it. A policy naming /usr/bin/node (where dnf would have put it)
+# or /usr/local/bin/openclaw (a symlink to a text file) leaves the agent unable
+# to reach the model while curl to the same host returns 200.
+ARG NODE_VERSION=24.21.0
+RUN ARCH=$(uname -m) && \
+    case "$ARCH" in \
+        x86_64) NODE_ARCH=x64 ;; \
+        aarch64) NODE_ARCH=arm64 ;; \
+        *) echo "Unsupported arch: $ARCH" && exit 1 ;; \
+    esac && \
+    NODE_TGZ="node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.gz" && \
+    curl -fsSLO "https://nodejs.org/dist/v${NODE_VERSION}/${NODE_TGZ}" && \
+    curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt" | grep " ${NODE_TGZ}\$" | sha256sum -c - && \
+    tar -xzf "${NODE_TGZ}" -C /usr/local --strip-components=1 --no-same-owner && \
+    rm -f "${NODE_TGZ}"
+
+# Install OpenClaw (MIT).
+#
+# GITOPS: 2026.9.8 is the version the starter kit actually ran in an OpenShell
+# sandbox. It is deliberately NOT the 2026.6.35 the seat's Claw CR runs
+# (images.openclaw) -- those are independent processes, and pinning the sandbox
+# to the operator's image would mean running a build with no OpenShell
+# provenance. Bump this on evidence, not on newness.
+#
+# --allow-scripts=openclaw is REQUIRED on npm 12 and npm 11.16+, and REJECTED
+# by npm 11.15 and earlier. Without it on a new npm the postinstall is skipped
+# silently and the bundled plugins are simply absent. Branch on the version
+# rather than guessing which npm the node tarball shipped.
+ARG OPENCLAW_VERSION=2026.9.8
+RUN NPM_MAJOR=$(npm --version | cut -d. -f1) && \
+    NPM_MINOR=$(npm --version | cut -d. -f2) && \
+    echo "npm $(npm --version)" && \
+    if [ "$NPM_MAJOR" -gt 11 ] || { [ "$NPM_MAJOR" -eq 11 ] && [ "$NPM_MINOR" -ge 16 ]; }; then \
+        npm install -g --allow-scripts=openclaw "openclaw@${OPENCLAW_VERSION}"; \
+    else \
+        npm install -g "openclaw@${OPENCLAW_VERSION}"; \
+    fi && \
+    npm cache clean --force
+
+# Verify. `openclaw --version` also runs on an unsupported runtime and then
+# prints a warning, so fail the build when that warning appears.
+#
+# GITOPS: also assert the two paths the sandbox policy depends on, so a base
+# image or node layout change breaks the BUILD rather than every sandbox's
+# model access at runtime.
+RUN node --version && \
+    out="$(openclaw --version 2>&1)" && echo "$out" && \
+    ! echo "$out" | grep -qi unsupported && \
+    test -f /usr/local/bin/node && test ! -L /usr/local/bin/node && \
+    echo "resolved openclaw -> $(readlink -f "$(command -v openclaw)")"
+
+USER 1001
+# OpenShell on Kubernetes, Podman and MicroVM always uses /sandbox, and
+# /workspace is not writable on OpenShift, so this WORKDIR mainly affects other
+# run modes. The base image already sets WorkingDir=/sandbox and Cmd=["bash"];
+# the shell is deliberately left as the main process, because the demo drives
+# `openclaw` from the OpenShell Console's terminal tab.
+WORKDIR /workspace
+ENV AGENT_NAME=openclaw

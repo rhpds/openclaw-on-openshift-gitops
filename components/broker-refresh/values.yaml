@@ -7,3 +7,14 @@ broker:
   # The per-tenant Route the broker hands attendees to. Every tenant
   # names it the same thing; the namespace is what differs.
   audienceRouteName: "audience"
+  # The same thing for a SANDBOXED seat (seat.sandboxed). It has no Claw CR,
+  # so no `audience` Route is ever created and the OpenShell Console Route is
+  # the attendee's entry point instead. Discovering only `audience` is how two
+  # cut-over tenants on cluster-z5spv kept a STALE row in the pool: the old
+  # host was gone, the router answered 503, and the broker went on handing
+  # that seat out.
+  sandboxRouteName: "openshell-console"
+  # Where that seat keeps its #token. The operator publishes it on the Claw
+  # CR's .status.url; the sandboxed seat mirrors instance-gateway-token with
+  # a Secret of its own.
+  sandboxTokenSecret: "openshell-claw-gateway-token"

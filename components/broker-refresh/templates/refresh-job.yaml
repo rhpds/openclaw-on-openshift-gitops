@@ -84,6 +84,13 @@ rules:
   - apiGroups: [""]
     resources: ["configmaps"]
     verbs: ["get", "list", "create", "update", "patch"]
+  # A sandboxed seat keeps its #token in a Secret rather than on a Claw CR.
+  # Without this the lookup returns empty and `oc get` cannot tell Forbidden
+  # from absent, so the seat registers tokenless and the attendee is shown a
+  # login prompt -- the same failure the Claw-CR path already documents above.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -138,6 +145,15 @@ spec:
               value: {{ .Values.broker.deployment | quote }}
             - name: ROUTE_NAME
               value: {{ .Values.broker.audienceRouteName | quote }}
+            # The sandboxed seat's equivalents. Its Route carries a different
+            # NAME but must carry an audience-shaped HOST, because the broker
+            # parses the audience id out of public_host with
+            # /^claw-([a-z0-9]+)-/ (broker-pg/app.js). See
+            # components/openshell-tenant console.host.
+            - name: SANDBOX_ROUTE_NAME
+              value: {{ .Values.broker.sandboxRouteName | quote }}
+            - name: SANDBOX_TOKEN_SECRET
+              value: {{ .Values.broker.sandboxTokenSecret | quote }}
             - name: MY_NS
               value: {{ .Values.tenant.namespace | quote }}
           command:
@@ -202,10 +218,19 @@ spec:
               # effect -- 4rqmg was warned about and is fine now -- so each
               # hook only has to guarantee ITS OWN token. Everyone else is
               # covered by their own run.
+              #
+              # A SANDBOXED SEAT HAS NO CLAW CR, so waiting for one here would
+              # burn the full 10 minutes and then fail a tenant that is perfectly
+              # healthy. Check both sources each poll.
               MY_TOK=""
               for i in $(seq 1 60); do
                 MY_TOK=$(oc get claw instance -n "$MY_NS" -o jsonpath='{.status.url}' 2>/dev/null \
                           | grep -o '#token=.*' || true)
+                if [ -z "${MY_TOK:-}" ]; then
+                  raw=$(oc get secret "${SANDBOX_TOKEN_SECRET}" -n "$MY_NS" \
+                          -o jsonpath='{.data.token}' 2>/dev/null | base64 -d 2>/dev/null || true)
+                  [ -n "${raw:-}" ] && MY_TOK="#token=${raw}"
+                fi
                 [ -n "${MY_TOK:-}" ] && break
                 [ "$i" = "1" ] && echo "waiting for $MY_NS to publish its token..."
                 sleep 10
@@ -239,9 +264,22 @@ spec:
                 # so without it an attendee lands on the seat unauthenticated and is
                 # shown a login prompt they have no credentials for. Observed on
                 # cluster-d6vfx: the seat was assigned correctly and simply could
-                # not be used. The token lives on the Claw CR.
+                # not be used.
+                #
+                # TWO KINDS OF SEAT, TWO PLACES THE TOKEN LIVES. An operator seat
+                # publishes it on the Claw CR; a sandboxed seat (seat.sandboxed)
+                # has no Claw CR at all and keeps it in a Secret, mirroring what
+                # the operator does with instance-gateway-token. Looking only at
+                # the Claw CR is how a cut-over tenant ends up registered with an
+                # empty token -- or, before console.host was aligned below,
+                # not registered at all.
                 tok=$(oc get claw instance -n "$ns" -o jsonpath='{.status.url}' 2>/dev/null \
                        | grep -o '#token=.*' || true)
+                if [ -z "${tok:-}" ]; then
+                  raw=$(oc get secret "${SANDBOX_TOKEN_SECRET}" -n "$ns" \
+                          -o jsonpath='{.data.token}' 2>/dev/null | base64 -d 2>/dev/null || true)
+                  [ -n "${raw:-}" ] && tok="#token=${raw}"
+                fi
                 if [ -z "${tok:-}" ]; then
                   echo "WARNING: no #token for $ns; its seat will ask for a login." >&2
                 fi
@@ -253,9 +291,39 @@ spec:
               # -- and the `|| true` swallowed it, so n stayed 0 and this hook
               # refused to register even with a healthy broker and three audience
               # Routes present. Verified on cluster-d6vfx 2026-11-30.
-              done < <(oc get route -A --field-selector "metadata.name=${ROUTE_NAME}" \
-                        -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.spec.host}{"\n"}{end}' \
-                        2>/dev/null || true)
+              #
+              # BOTH ROUTE NAMES. An operator seat exposes `audience`; a
+              # sandboxed one exposes `openshell-console` and has no `audience`
+              # Route at all, because the seat chart skips the Claw CR that
+              # would have produced it. Querying only ROUTE_NAME is why two
+              # cut-over tenants on cluster-z5spv kept their STALE rows in the
+              # pool -- the host had been deleted, the router answered 503, and
+              # the broker went on handing that seat to attendees.
+              #
+              # A namespace with both (mid-cutover) yields two rows; the second
+              # overwrites nothing, so prefer `audience` and skip the console
+              # Route when one is already recorded for that namespace.
+              #
+              # AND THE HOST MUST LOOK LIKE A SEAT. The PLATFORM admin Console
+              # in the openshell namespace is ALSO named `openshell-console`,
+              # so a name-only match registers the presenter dashboard as a
+              # seat. It is worse than one junk row: it sorts first, and
+              # broker-pg takes the audience id from routes[0] --
+              #   routes[0].public_host.match(/^claw-([a-z0-9]+)-/)
+              # -- which openshell-console-openshell does not match, so
+              # audience_id comes back null and the shared /<code> URL dies
+              # for every tenant. Measured on cluster-fk7xj with 10 tenants:
+              # 11 routes registered, audience_id None.
+              #
+              # Filtering on the host shape rather than the namespace keeps
+              # this correct however the platform Console is renamed later.
+              done < <( { oc get route -A --field-selector "metadata.name=${ROUTE_NAME}" \
+                            -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.spec.host}{"\n"}{end}' \
+                            2>/dev/null || true
+                          oc get route -A --field-selector "metadata.name=${SANDBOX_ROUTE_NAME}" \
+                            -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.spec.host}{"\n"}{end}' \
+                            2>/dev/null || true
+                        } | awk '$2 ~ /^claw-[a-z0-9]+-/ && !seen[$1]++')
 
               if [ "$n" -eq 0 ]; then
                 echo "ERROR: found no '$ROUTE_NAME' routes in any namespace," >&2

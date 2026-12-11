@@ -65,6 +65,12 @@ cluster:
 # The seat itself
 # ------------------------------------------------------------
 seat:
+  # Run this tenant's claw inside an OpenShell sandbox instead of on the
+  # claw-operator. ONE KNOB for both Applications: the seat chart skips its
+  # Claw CR, and components/openshell-tenant publishes the claw and its
+  # Console. See components/seat/values.yaml for what it costs and why it is
+  # a cutover setting rather than a per-seat choice.
+  sandboxed: false
   # Derived from claws.namespace when empty. Overriding is for running
   # this chart by hand outside a tenant order.
   namespace: ""
@@ -148,7 +154,40 @@ tracing:
   captureContent: true
   captureSystemPrompt: false
 
+# ============================================================
+# OpenShell (agent sandboxing add-on)
+# ============================================================
+#
+# WHERE THE GATEWAY IS, not what it runs. The sandbox image and the CLI version
+# are pinned ONCE, in components/openshell-tenant/values.yaml, and are not
+# repeated here -- ADR A9: a value pinned in two files is a value that drifts.
+#
+# The one pin that genuinely lives in two charts is the OpenShell version: the
+# gateway chart revision is components.openshell.gatewayRevision in
+# cluster/values.yaml, and the CLI is openshell.cliVersion in
+# components/openshell-tenant/values.yaml. They MUST share a minor -- a 0.0.x
+# CLI against a 0.1.x gateway fails with "missing authorization header". Two
+# charts cannot share one value, so changing one means changing the other.
+openshell:
+  namespace: "openshell"
+  gatewayService: "openshell"
+  gatewayPort: 8080
+  # FORWARDED FROM components.openshell.workspaceMode IN THE CLUSTER CHART, and
+  # it must keep matching it. It decides whether the tenant chart renders the
+  # per-namespace workspace prerequisites -- see
+  # components/openshell-tenant/values.yaml openshell.workspaceMode for what
+  # each kind of mismatch looks like.
+  workspaceMode: "shared"
+
 components:
+  # OpenShell agent sandboxing for this tenant: its workspace on the central
+  # gateway, and two sandboxes that differ only in their egress policy.
+  #
+  # Needs components.openshell.enabled on the CLUSTER chart. With the gateway
+  # absent this Application's hook fails loudly rather than quietly skipping,
+  # which is deliberate -- see components/openshell-tenant.
+  openshellTenant:
+    enabled: true
   seat:
     enabled: true
   # The FantaCo REST backends (customer, product, sales-order) and the

@@ -31,8 +31,8 @@ it cannot be silently reused.
 Seed the enterprise skills and workspace templates into every seat.
 
 WHERE THE CONTENT COMES FROM, and why not from the chart. The files
-live in workspace-templates/ and claw_skills/ at the repository root,
-outside this chart directory, so Helm cannot read them. The three
+live under components/openshell-tenant/files/, outside this chart
+directory, so Helm cannot read them from here. The three
 options were: copy them into the chart (24K of markdown duplicated,
 and this repo's own rule is that a thing recorded in two places is
 worse than one, because the copies drift); a git-clone initContainer

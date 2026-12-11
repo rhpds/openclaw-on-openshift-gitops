@@ -41,6 +41,12 @@ These are mistakes made in real sessions on this repo, not hypotheticals.
   `git show` silently reads the wrong ref and you interpret the empty result
   as a finding.
 - `set -- $var` does not word-split in zsh. Pass explicit arguments.
+- A `!` anywhere on the line triggers zsh history expansion, **even inside a
+  quoted heredoc body**. A `cat > script.sh <<'EOF'` containing
+  `[ "$a" != "$b" ]` fails with no error anyone reads and leaves **no file**,
+  so the next line runs the previous version of the script, or nothing. Write
+  comparisons as `if [ "$a" = "$b" ]; then :; else ...`, or write the file with
+  an editor tool instead of a heredoc.
 - The system resolver intermittently drops `*.dyn.redhatworkshops.io`
   mid-session while `dig @8.8.8.8` still answers. Pin in `/etc/hosts` with a
   `# claw-demo-pin` marker; remove with
