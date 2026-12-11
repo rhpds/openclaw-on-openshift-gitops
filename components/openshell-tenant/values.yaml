@@ -398,3 +398,9 @@ images:
 metrics:
   enabled: true
   interval: "30s"
+  # The RHOAI collector's ServiceAccount. It scrapes from
+  # redhat-ods-monitoring, so it needs an explicit grant to read the token
+  # Secret in each tenant namespace -- see templates/servicemonitor.yaml for
+  # what happens without it.
+  collectorNamespace: "redhat-ods-monitoring"
+  collectorServiceAccount: "data-science-collector-collector"

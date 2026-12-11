@@ -30,6 +30,61 @@ Triage by symptom:
   target up, no series -> scraping the nginx itself rather than the claw;
                           confirm the path, not the port
 */}}
+{{/*
+LET THE COLLECTOR READ THE TOKEN, or the ServiceMonitor below is rejected
+whole -- not degraded, rejected. The token Secret lives in the tenant
+namespace and the RHOAI collector runs in redhat-ods-monitoring, so without
+this it logs
+
+  "<ns>/openshell-claw" was rejected due to invalid configuration:
+  endpoints[0]: authorization: failed to get authorization token of type
+  "Bearer": ... secrets "openshell-claw-gateway-token" is forbidden
+
+and the object sits there looking perfectly healthy with no target behind
+it. Measured on cluster-fk7xj: 10 ServiceMonitors present, 0 of 8 active
+Prometheus targets.
+
+components/seat has the same shape for the operator path -- a ServiceMonitor
+naming instance-gateway-token in the tenant namespace -- and no RBAC for it
+anywhere in this repo, so per-seat metrics have presumably never worked
+there either. Worth checking separately; this only fixes the sandboxed path.
+
+Scoped to the one Secret by resourceNames: the collector needs to read this
+token and nothing else in a tenant's namespace.
+*/}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: openshell-claw-metrics-reader
+  namespace: {{ include "openshellTenant.ns" . }}
+  labels:
+    demo.redhat.com/application: "openclaw-on-openshift"
+  annotations:
+    argocd.argoproj.io/sync-wave: "9"
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: [{{ .Values.console.tokenSecretName | quote }}]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: openshell-claw-metrics-reader
+  namespace: {{ include "openshellTenant.ns" . }}
+  labels:
+    demo.redhat.com/application: "openclaw-on-openshift"
+  annotations:
+    argocd.argoproj.io/sync-wave: "9"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: openshell-claw-metrics-reader
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.metrics.collectorServiceAccount }}
+    namespace: {{ .Values.metrics.collectorNamespace }}
+---
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
