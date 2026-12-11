@@ -272,6 +272,17 @@ spec:
         - namespaceSelector:
             matchLabels:
               policy-group.network.openshift.io/host-network: ""
+        {{- if .Values.metrics.enabled }}
+        # AND THE METRICS COLLECTOR. templates/servicemonitor.yaml points the
+        # RHOAI collector at this same Service and port, but the selectors
+        # above admit only the ingress router -- so the Route worked, the
+        # ServiceMonitor was accepted after its RBAC was granted, and the
+        # scrape was still dropped with nothing logged anywhere. Measured on
+        # cluster-fk7xj: 10 monitors accepted, zero openclaw_* series.
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.metrics.collectorNamespace }}
+        {{- end }}
       ports:
         - port: 8080
           protocol: TCP
