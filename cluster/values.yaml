@@ -382,8 +382,28 @@ components:
   # Wave 0.
   observability:
     enabled: true
-    # Verified value from deploy-logs-loki.sh. Not "1x.demo".
-    lokiStackSize: "1x.extra-small"
+    # 1x.demo, AND THE SIZE ABOVE IT COSTS 13 CORES.
+    #
+    # This used to be 1x.extra-small, carried over from deploy-logs-loki.sh
+    # rather than chosen. Measured on cluster-gx496 (10 tenants, 5 nodes,
+    # 61.5 allocatable cores) that size runs 3 ingesters, 2 queriers, 2
+    # distributors, 2 query-frontends, 2 gateways, 2 index-gateways and a
+    # compactor: 13.1 cores of requests, which made openshift-logging the
+    # single biggest consumer on the cluster -- larger than all ten sandboxes
+    # put together.
+    #
+    # The cost is not "slower logs", it is TENANTS THAT CANNOT SCHEDULE. Each
+    # sandbox reserves a whole core (request == limit), the cluster sat at
+    # 96% CPU requested, and four of the ten never started:
+    #   0/5 nodes are available: 5 Insufficient cpu
+    # Switching to 1x.demo took openshift-logging from 15.6 cores to 2.6 and
+    # all ten came up.
+    #
+    # It is a fixed cost, so this gets WORSE in relative terms at small fleet
+    # sizes and never gets better. Upstream calls 1x.demo unsuitable for
+    # production, which this is not: the whole cluster logs a few hundred
+    # pods for the length of an event.
+    lokiStackSize: "1x.demo"
     retentionDays: 3
     # Standalone MLflow is the OTLP trace backend for the whole demo.
     mlflowStandalone: true
