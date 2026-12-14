@@ -475,6 +475,16 @@ spec:
           # gateway needs in order to place a sandbox pod HERE rather than in
           # the platform namespace. Must match the gateway's own mode.
           workspaceMode: {{ .Values.openshell.workspaceMode | quote }}
+          # FORWARDED, AND IT WAS NOT. This is the largest per-tenant
+          # resource decision in the whole chart and an order had no way to
+          # set it -- it existed only as a default inside the component.
+          # Empty keeps the component's own value.
+          {{- with .Values.openshell.sandboxCpu }}
+          sandboxCpu: {{ . | quote }}
+          {{- end }}
+          {{- with .Values.openshell.sandboxMemory }}
+          sandboxMemory: {{ . | quote }}
+          {{- end }}
         maas:
           # Resolved here, not re-derived there.
           gatewayHost: {{ include "tenant.maasGatewayHost" . | quote }}
