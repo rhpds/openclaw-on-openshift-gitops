@@ -18,6 +18,18 @@ mcpCatalog:
   # configured and fails every tool call.
   exemplarNamespace: ""
 
+  # Pick an exemplar automatically when exemplarNamespace is empty, which in
+  # the tenant model it always is at cluster-install time. See
+  # templates/exemplar-discovery-job.yaml: a PostSync hook finds a tenant that
+  # genuinely has all three MCP Services, writes the ConfigMap, and re-points
+  # it if that tenant later disappears. Without this the catalog is enabled,
+  # visible, and permanently empty -- 15 tenants and 45 running MCP Services
+  # on cluster-fvmhh, and nothing in the dashboard.
+  autoDiscoverExemplar: true
+  # How a tenant namespace is recognised.
+  tenantLabel: "demo.redhat.com/application=openclaw-on-openshift"
+  image: "image-registry.openshift-image-registry.svc:5000/openshift/cli:latest"
+
   # Reveal the catalog in the dashboard nav. The ConfigMap above is only
   # half the job -- these flags default to false, and with them off the
   # page is simply absent from the menu. Needs modelregistry Managed too
