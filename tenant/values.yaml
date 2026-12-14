@@ -191,6 +191,11 @@ openshell:
   # components/openshell-tenant/values.yaml openshell.workspaceMode for what
   # each kind of mismatch looks like.
   workspaceMode: "shared"
+  # Per-sandbox CPU and memory. Empty uses components/openshell-tenant's
+  # defaults (250m / 1536Mi), which is what you want unless a cluster has
+  # measured headroom to spare. requests == limits, so these are ceilings too.
+  sandboxCpu: ""
+  sandboxMemory: ""
 
 components:
   # OpenShell agent sandboxing for this tenant: its workspace on the central
