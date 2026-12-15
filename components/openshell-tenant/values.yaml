@@ -194,10 +194,23 @@ openshell:
   # If sandboxes suspend themselves after a restart, check `lastState` on the
   # pod for exit 137 before believing anything the gateway log says.
   #
-  # THE SAME POD AT 2Gi SETTLES AT 285Mi. That gap -- 285Mi resident versus a
-  # peak above 768Mi -- is the whole lesson. The headroom here is for the
-  # spike, not for the steady state, so the ratio to 285Mi is not the number
-  # to reason about and not a reason to trim this.
+  # THE SAME POD AT 2Gi SETTLES AT 285-301Mi IDLE AND REACHES 842Mi SERVING A
+  # TURN. Sampled on cluster-rzb4m while the flow test drove one tenant:
+  #   during a turn   842Mi / 803Mi / 721Mi      (cpu 731m / 347m)
+  #   idle            301Mi                      (cpu 5m)
+  # So 768Mi was not merely too small for a cold start -- it is below what an
+  # ORDINARY TURN uses. 2Gi is ~2.4x the observed loaded peak, not ~7x the
+  # idle figure, and the true peak is higher than 842Mi because a 12s sampler
+  # does not catch the top. The ratio to the idle number is not the one to
+  # reason about and is not a reason to trim this.
+  #
+  # The same flaw applies to sandboxCpu below -- its "MEASURED USE IS 6m" is
+  # also an idle reading, and a turn wants ~731m against a 250m ceiling, so
+  # every turn is throttled. Not fixed here: raising it reserves 30 cores and
+  # reintroduces the scheduling failure that lowering it solved. The real fix
+  # is a burstable sandbox (requests 250m, limits higher), which needs the
+  # chart to patch the CR after creation because `openshell sandbox create`
+  # takes a single --cpu and reads it as the limit.
   #
   # IT IS A CEILING AS WELL AS A RESERVATION -- same as the CPU below, the
   # CRD sets requests == limits from this one number. On memory "cannot
