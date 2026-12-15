@@ -43,7 +43,6 @@ observability:
     # Creates the console "Logs" tab (UIPlugin type: Logging). Without it
     # the LokiStack is Ready and queryable but no tab appears.
     uiPlugin: true
-    namespace: "openshift-logging"
     stackName: "logging-loki"
     logsLimit: 50
     # Must name a bucket provisioner that EXISTS on the cluster.
