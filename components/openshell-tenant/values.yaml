@@ -171,10 +171,25 @@ openshell:
   # observed use and 10x the operator's reservation while staying schedulable.
   # Raise it only with node headroom measured first.
   #
-  # 1.5Gi because a 6.35 claw serving its Console measured 374Mi with its
-  # supervisor at 26Mi, so this is ~4x observed and 2x the operator's
-  # reservation, under its 4Gi ceiling. Memory was never the blocker: it fit on
-  # 3 of 5 nodes while CPU fit on none.
+  # 768Mi, LOWERED FROM 1.5Gi, and like the CPU below it the measurement is
+  # what changed. The old note said "memory was never the blocker: it fit on
+  # 3 of 5 nodes while CPU fit on none" -- that was true, and it stopped
+  # being true the moment the CPU reservation came down. MEMORY BINDS NOW.
+  # On the 3 x 16 cluster shape, CPU alone would allow ~60 tenants and memory
+  # caps it near 40.
+  #
+  # MEASURED ON TWO CLUSTERS, a week apart, different sizes:
+  #   cluster-fvmhh  15 sandboxes   341Mi mean
+  #   cluster-rzb4m  30 sandboxes   305Mi mean
+  # 768Mi is ~2.4x the higher of those, and still comfortably above the
+  # 374Mi + 26Mi the original note recorded for a claw serving its Console.
+  #
+  # IT IS A CEILING AS WELL AS A RESERVATION -- same as the CPU below, the
+  # CRD sets requests == limits from this one number. 2.4x is a thinner
+  # margin than the 40x on CPU, deliberately: memory is what is actually
+  # scarce, and a sandbox that genuinely needs more than 768Mi is doing
+  # something this demo does not do. Raise it if a sandbox is ever OOMKilled;
+  # that is the signal, not a number in a spreadsheet.
   # 250m, LOWERED FROM 1 CORE, and the measurement is what changed -- not an
   # opinion about safety.
   #
@@ -201,7 +216,7 @@ openshell:
   # At 15 tenants this is the difference between 96% and 78% of a stock
   # 5-node RHDP cluster.
   sandboxCpu: "250m"
-  sandboxMemory: "1536Mi"
+  sandboxMemory: "768Mi"
   # KEPT UNDER 19 CHARACTERS DELIBERATELY. The documented 19-char cap is on the
   # WORKSPACE name, not on these -- upstream states it on `workspace create
   # --name` (crates/openshell-cli/src/main.rs at v0.1.9): "DNS-1123 label:
