@@ -171,25 +171,55 @@ openshell:
   # observed use and 10x the operator's reservation while staying schedulable.
   # Raise it only with node headroom measured first.
   #
-  # 768Mi, LOWERED FROM 1.5Gi, and like the CPU below it the measurement is
-  # what changed. The old note said "memory was never the blocker: it fit on
-  # 3 of 5 nodes while CPU fit on none" -- that was true, and it stopped
-  # being true the moment the CPU reservation came down. MEMORY BINDS NOW.
-  # On the 3 x 16 cluster shape, CPU alone would allow ~60 tenants and memory
-  # caps it near 40.
+  # 2Gi, RAISED BACK FROM 768Mi AFTER 768Mi OOMKILLED EVERY SANDBOX ON A COLD
+  # START. Read the next paragraph before lowering this again.
   #
-  # MEASURED ON TWO CLUSTERS, a week apart, different sizes:
-  #   cluster-fvmhh  15 sandboxes   341Mi mean
-  #   cluster-rzb4m  30 sandboxes   305Mi mean
-  # 768Mi is ~2.4x the higher of those, and still comfortably above the
-  # 374Mi + 26Mi the original note recorded for a claw serving its Console.
+  # DO NOT SIZE SANDBOX MEMORY FROM STEADY-STATE READINGS. 768Mi was chosen
+  # from `oc adm top` across two clusters -- 341Mi mean on cluster-fvmhh (15
+  # sandboxes) and 305Mi mean on cluster-rzb4m (30) -- which looked like a
+  # 2.4x margin and was not one. Every one of those pods was long past its
+  # startup peak. `openclaw gateway` allocates far more while it loads the
+  # workspace than it holds afterwards, and `oc adm top` samples on an
+  # interval that walks straight past the spike.
+  #
+  # WHY IT STAYED HIDDEN: a running cluster never cold-starts. 768Mi survived
+  # days on cluster-rzb4m because nothing restarted. The RHDP stop/start on
+  # 2026-12-15 cold-started all 30 at once and all 30 died identically --
+  # container `agent`, exit code 137, OOMKilled at ~80s, every time. The
+  # gateway reports that second-hand and unrecognisably:
+  #   WARN sandbox-runtime supervisor is unavailable; suspending workload
+  #   Sandbox phase changed old_phase=Provisioning new_phase=Stopped
+  # and the CR lands in `.spec.operatingMode: Suspended`, which reaches the
+  # attendee as "Sandbox is not ready". NOTHING in that chain names memory.
+  # If sandboxes suspend themselves after a restart, check `lastState` on the
+  # pod for exit 137 before believing anything the gateway log says.
+  #
+  # THE SAME POD AT 2Gi SETTLES AT 285-301Mi IDLE AND REACHES 842Mi SERVING A
+  # TURN. Sampled on cluster-rzb4m while the flow test drove one tenant:
+  #   during a turn   842Mi / 803Mi / 721Mi      (cpu 731m / 347m)
+  #   idle            301Mi                      (cpu 5m)
+  # So 768Mi was not merely too small for a cold start -- it is below what an
+  # ORDINARY TURN uses. 2Gi is ~2.4x the observed loaded peak, not ~7x the
+  # idle figure, and the true peak is higher than 842Mi because a 12s sampler
+  # does not catch the top. The ratio to the idle number is not the one to
+  # reason about and is not a reason to trim this.
+  #
+  # The same flaw applies to sandboxCpu below -- its "MEASURED USE IS 6m" is
+  # also an idle reading, and a turn wants ~731m against a 250m ceiling, so
+  # every turn is throttled. Not fixed here: raising it reserves 30 cores and
+  # reintroduces the scheduling failure that lowering it solved. The real fix
+  # is a burstable sandbox (requests 250m, limits higher), which needs the
+  # chart to patch the CR after creation because `openshell sandbox create`
+  # takes a single --cpu and reads it as the limit.
   #
   # IT IS A CEILING AS WELL AS A RESERVATION -- same as the CPU below, the
-  # CRD sets requests == limits from this one number. 2.4x is a thinner
-  # margin than the 40x on CPU, deliberately: memory is what is actually
-  # scarce, and a sandbox that genuinely needs more than 768Mi is doing
-  # something this demo does not do. Raise it if a sandbox is ever OOMKilled;
-  # that is the signal, not a number in a spreadsheet.
+  # CRD sets requests == limits from this one number. On memory "cannot
+  # burst" means OOMKill, not throttling, so the failure is abrupt and the
+  # workload never recovers on its own.
+  #
+  # COST: 30 tenants reserve 60Gi. On the 3 x 16 shape ordered from agnosticv
+  # PR #29482 (272Gi allocatable) that is comfortable. Measure a cold-start
+  # peak -- not a steady state -- before claiming it can be lower.
   # 250m, LOWERED FROM 1 CORE, and the measurement is what changed -- not an
   # opinion about safety.
   #
@@ -216,7 +246,7 @@ openshell:
   # At 15 tenants this is the difference between 96% and 78% of a stock
   # 5-node RHDP cluster.
   sandboxCpu: "250m"
-  sandboxMemory: "768Mi"
+  sandboxMemory: "2Gi"
   # KEPT UNDER 19 CHARACTERS DELIBERATELY. The documented 19-char cap is on the
   # WORKSPACE name, not on these -- upstream states it on `workspace create
   # --name` (crates/openshell-cli/src/main.rs at v0.1.9): "DNS-1123 label:
