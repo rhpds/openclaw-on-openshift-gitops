@@ -28,5 +28,7 @@ spec:
   channel: {{ .Values.rhoai.channel }}
   source: redhat-operators
   sourceNamespace: openshift-marketplace
-  installPlanApproval: Automatic
+  # Settable, because an unattended upgrade is how 3.6.0 landed on a running
+  # fleet. See the note in values.yaml before switching to Manual.
+  installPlanApproval: {{ .Values.rhoai.installPlanApproval | default "Automatic" }}
 {{- end }}

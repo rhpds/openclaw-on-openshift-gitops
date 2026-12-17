@@ -354,7 +354,15 @@ OpenShell add-on, all measured on cluster-dm7hf 2026-12-02:
 - **The default `*.apps` wildcard certificate covers ONE label.** A host like
   `x.openshell.apps.<domain>` is served and every browser marks it Not Secure,
   which reads as a TLS misconfiguration. Single-label hosts need no
-  `pkiInitJob` and no cert-manager, which is why this repo runs neither.
+  `pkiInitJob` and no cert-manager *for ingress*, which is why this repo has
+  never run a `pkiInitJob`.
+
+  **It does now install cert-manager, for an unrelated reason.** RHOAI 3.6
+  made it a hard dependency: `mcp-lifecycle-operator` mounts two
+  cert-manager-issued secrets and hangs in ContainerCreating without them.
+  Those are internal webhook and metrics certificates, nothing to do with
+  Route TLS, and the reasoning above about `*.apps` wildcards is unchanged.
+  See `components/rhoai/templates/cert-manager-operator.yaml`.
 
 - **`sandbox create --cpu/--memory` set a REQUEST as well as a limit, and the
   help text does not say so.** `--help` calls `--cpu` a "CPU limit"; read back
