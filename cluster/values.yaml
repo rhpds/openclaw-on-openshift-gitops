@@ -322,6 +322,23 @@ components:
   rhoai:
     enabled: true
     channel: "stable-3.x"
+    # cert-manager, a hard dependency of RHOAI 3.6.
+    #
+    # LEAVE enabled TRUE ON RHDP. The name below is what matters there:
+    # RHDP's base cluster already installs cert-manager, under the
+    # OperatorGroup name `cert-manager-operator-og`, before Argo CD exists.
+    # Matching that name makes Argo adopt it. A different name puts TWO
+    # OperatorGroups in the namespace, which OLM refuses -- and because the
+    # Subscription sits at sync-wave 2, the whole rhoai Application fails
+    # there and the DataScienceCluster at wave 10 is never applied. The
+    # symptom is not "cert-manager is broken", it is MaaS, MCP and every
+    # tenant dead with `oc get dsc` still reporting Ready=True.
+    #
+    # Set enabled false only for a cluster that gets cert-manager from
+    # somewhere this chart should not touch at all.
+    certManager:
+      enabled: true
+      operatorGroupName: "cert-manager-operator-og"
     # RHOAI "Observe & monitor". Installs three operators and configures
     # the DSCI metrics stack. Leave on: an unmet monitoring prerequisite
     # puts the DSCI in Ready=False and hides UNRELATED dashboard pages,

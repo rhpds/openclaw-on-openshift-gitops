@@ -38,10 +38,40 @@ metadata:
   labels:
     demo.redhat.com/application: "openclaw-on-openshift"
 ---
+{{/*
+THE NAME IS LOAD-BEARING. It must match whatever OperatorGroup is already
+in this namespace, or OLM sees two and refuses to resolve anything.
+
+RHDP's base cluster ALREADY installs cert-manager -- on cluster-h2m9j it
+created ns/cert-manager-operator at 22:14:06, twenty minutes before Argo CD
+existed -- under the name `cert-manager-operator-og`. The first version of
+this file named its OperatorGroup after the operator instead, so Argo added
+a SECOND one at 22:34:35 and OLM failed the CSV immediately:
+
+  Subscription openshift-cert-manager-operator: ResolutionFailed
+    expected 1 OperatorGroup in the namespace, found 2
+
+A namespace can hold exactly one. The cost is not limited to cert-manager:
+this Subscription is at sync-wave 2, so the whole rhoai Application fails
+there and NOTHING in a later wave is applied -- including the
+DataScienceCluster at wave 10. On cluster-h2m9j that took out MaaS, MCP,
+MLflow, the model registry and all three tenants, while `oc get dsc` still
+said Ready=True because the DSC it was reporting on was RHDP's generic one
+with every component Removed.
+
+Named `cert-manager-operator-og` so Argo ADOPTS the existing object instead
+of duplicating it. Verified identical on cluster-h2m9j -- both carried
+`targetNamespaces: [cert-manager-operator]`, `upgradeStrategy: Default` --
+so adoption changes nothing about how cert-manager runs. On a cluster that
+has no cert-manager, this creates it exactly as before.
+
+If you meet a cluster whose OperatorGroup is named something else again,
+set certManager.operatorGroupName rather than editing this.
+*/}}
 apiVersion: operators.coreos.com/v1
 kind: OperatorGroup
 metadata:
-  name: {{ .Values.rhoai.certManager.name }}
+  name: {{ .Values.rhoai.certManager.operatorGroupName | default "cert-manager-operator-og" }}
   namespace: {{ .Values.rhoai.certManager.namespace }}
   annotations:
     argocd.argoproj.io/sync-wave: "2"

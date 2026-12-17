@@ -100,6 +100,15 @@ spec:
           installOperator: {{ not .Values.bases.rhoai }}
           observability:
             enabled: {{ .Values.components.rhoai.observability }}
+          # REACHABLE FROM THE ROOT CHART, which it was not before. cert-manager
+          # is a hard dependency of RHOAI 3.6, but plenty of clusters -- every
+          # RHDP one -- already have it, and there was no way to say so without
+          # editing the component. installOperator above does NOT cover this:
+          # it suppresses the duplicate RHOAI Subscription and has never had
+          # anything to do with cert-manager.
+          certManager:
+            enabled: {{ .Values.components.rhoai.certManager.enabled }}
+            operatorGroupName: {{ .Values.components.rhoai.certManager.operatorGroupName | quote }}
   destination:
     server: https://kubernetes.default.svc
     namespace: redhat-ods-operator
