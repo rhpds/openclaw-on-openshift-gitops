@@ -84,6 +84,14 @@ rules:
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["get", "create"]
+{{- if .Values.provisionData.enabled }}
+  # The seat-URL ConfigMap the result page is built from. `patch` and
+  # `update` are both needed because this is applied, not created: the hook
+  # re-runs on every sync and the token can be rotated under it.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "create", "patch", "update"]
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -354,6 +362,46 @@ spec:
                     && note "rolled the console proxy so it picks up the token" \
                     || note "could not roll the console proxy; metrics will 400 until it restarts"
                 fi
+
+                {{- if .Values.provisionData.enabled }}
+                # ---- publish the seat URL back to the order ---------------
+                #
+                # THE ONLY PLACE THIS URL CAN BE ASSEMBLED. The host is
+                # derivable from the guid, but the token above is
+                # `openssl rand -hex 32` minted right here, so nothing
+                # outside the cluster can compute the link an attendee
+                # needs. Without this the order's result page can offer a
+                # seat no way to reach itself, and the attendee needs
+                # cluster-admin to find their own environment.
+                #
+                # ocp4_workload_gitops_bootstrap finds ConfigMaps by the
+                # label below and merges data.provision_data into
+                # agnosticd_user_info, which is what puts these values on
+                # the demo.redhat.com result page. That task is opt-in --
+                # see ..._gather_provision_data -- so writing this costs
+                # nothing on an order that does not read it.
+                #
+                # Applied rather than created, and written after the token
+                # exists, so a rotated token never leaves a stale link.
+                PD_CM={{ include "openshellTenant.provisionDataName" . | quote }}
+                if oc create configmap "$PD_CM" -n "$TENANT_NS" \
+                     --from-literal=provision_data="$(printf '%s\n' \
+                       "seat_user_code: ${CONSOLE_HOST%%.*}" \
+                       "seat_gateway_token: ${TOK}" \
+                       "seat_url: https://${CONSOLE_HOST}/#token=${TOK}")" \
+                     --dry-run=client -o yaml 2>/dev/null \
+                   | oc label --local -f - --dry-run=client -o yaml \
+                       {{ printf "%s=true" (required "set provisionData.label when provisionData.enabled" .Values.provisionData.label) | quote }} \
+                       demo.redhat.com/application=openclaw-on-openshift 2>/dev/null \
+                   | oc apply -f - >/dev/null 2>&1; then
+                  note "published the seat URL for the result page"
+                else
+                  # NOT FATAL. The seat itself is fine; only the convenience
+                  # link on the order page is missing, and the task that
+                  # reads it gives up rather than failing the order too.
+                  note "could not publish the seat URL; the seat is unaffected"
+                fi
+                {{- end }}
               fi
 
               # ---- 1. the workspace --------------------------------------
