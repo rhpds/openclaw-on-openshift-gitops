@@ -1,9 +1,42 @@
 rhoai:
-  # stable-3.x gives rhods-operator 3.5.3 — the version the demo is
-  # validated against.
+  # stable-3.x ROLLS FORWARD. It gave rhods-operator 3.5.3 when this demo was
+  # first validated; it now serves 3.6.x, and with installPlanApproval
+  # Automatic a running cluster takes that upgrade unattended. The three
+  # blocks below exist because 3.6 arrived exactly that way on rosa-jm92h and
+  # broke two things at once. To hold a cluster still, set installPlanApproval
+  # to Manual -- do not pin by editing this channel.
   channel: "stable-3.x"
   operatorNamespace: "redhat-ods-operator"
   dscName: "default-dsc"
+
+  # Hard dependency from RHOAI 3.6 -- mcp-lifecycle-operator mounts two
+  # cert-manager-issued secrets and hangs in ContainerCreating for ever
+  # without them. ROSA does not ship cert-manager. See
+  # templates/cert-manager-operator.yaml.
+  certManager:
+    enabled: true
+    name: "openshift-cert-manager-operator"
+    namespace: "cert-manager-operator"
+    channel: "stable-v1"
+
+  # AI GATEWAY CONTROLLER MEMORY. RHOAI 3.6.0 ships it at 256Mi, which
+  # OOMKills on a seat fleet -- 150 namespaces took 227 restarts in 20h on
+  # rosa-jm92h and the whole MaaS chain went down behind it, with Argo green.
+  # The DSC has no resource knob and the Deployment belongs to the RHOAI
+  # operator, so templates/aigateway-resources-job.yaml patches it after sync.
+  aiGatewayResources:
+    enabled: true
+    namespace: "redhat-ods-applications"
+    deployment: "ai-gateway-controller"
+    memoryLimit: "2Gi"
+    memoryRequest: "512Mi"
+
+  # AUTOMATIC IS HOW 3.6.0 ARRIVED UNANNOUNCED. Leave Automatic for a first
+  # install -- Manual would stall it waiting for an approval nobody is there
+  # to give -- then set this to Manual on a cluster that has to survive until
+  # a known date. Argo owns the Subscription and selfHeal reverts a manual
+  # `oc patch` within minutes, so it has to be changed HERE.
+  installPlanApproval: "Automatic"
   # False when the RHDP order form already installed the RHOAI base.
   # The DataScienceCluster is applied regardless — see the root chart.
   installOperator: true
