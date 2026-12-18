@@ -26,8 +26,24 @@ metadata:
     demo.redhat.com/application: "openclaw-on-openshift"
 spec:
   components:
+    # SPLIT IN TWO IN 3.6, AND THE OLD TOP-LEVEL KEY IS DROPPED SILENTLY.
+    # `dashboard.managementState` no longer exists: 3.6 has
+    # dashboard.standard and dashboard.maasPortal, each with its own state.
+    # Asking for the old field is accepted and discarded, and on
+    # cluster-d6shc the live DSC read
+    #   dashboard: {"maasPortal":{}, "standard":{"managementState":"Managed"}}
+    # -- `standard` on only because the operator defaults it, `maasPortal`
+    # left empty and therefore Removed.
+    #
+    # maasPortal IS THE API KEYS PAGE. With it Removed the dashboard comes
+    # up fine and MaaSPortalAvailable sits False/Removed, so attendees have
+    # a model gateway they cannot get a key for. It looked like the keys
+    # feature had been dropped from the product; it was this.
     dashboard:
-      managementState: Managed
+      standard:
+        managementState: Managed
+      maasPortal:
+        managementState: Managed
     kserve:
       managementState: Managed
     aigateway:
