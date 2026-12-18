@@ -44,7 +44,29 @@ spec:
     # requiredComponents: [MODEL_REGISTRY], on top of their own feature
     # flags. With this Removed, those pages stay hidden even with
     # mcpCatalog and mcpRegistry set to true. Cost an hour on rosa-tztnl.
-    modelregistry:
+    #
+    # RENAMED IN 3.6, AND THE OLD KEY IS DROPPED SILENTLY. `modelregistry`
+    # is not in the v2 DSC schema any more: on cluster-d6shc the chart asked
+    # for it and the live DSC simply had no such key, with no error anywhere
+    # and nothing OutOfSync. Its successor is `aiHub`, which 3.6 defaults to
+    # Managed with instancesNamespace rhoai-model-registries. Set explicitly
+    # here, because this is what those two nav items hang off and a default
+    # is not a decision.
+    #
+    # KNOWN BROKEN ON 3.6, NOT BY THIS CHART. aiHub comes up:
+    #   AIHubReady False DataImageInitializationFailed
+    #   "Required data image files could not be copied. Correct
+    #    spec.catalogDataImageStream or spec.benchmarkDataImageStream"
+    # The Catalog CR it creates carries no image streams at all
+    # ({"database":{"volume":{}},"resources":{}}) and the namespace has no
+    # ImageStreams, so the operator scales deploy/model-catalog to 0 and the
+    # model-catalog Route answers 503. Measured 7h after install on d6shc,
+    # so it is not a startup race.
+    #
+    # LEFT Managed DELIBERATELY. Removing it clears the 503 and the failing
+    # condition, and also takes away the MCP servers and Catalog nav items,
+    # which are demo surface. Fix the image streams, do not switch it off.
+    aiHub:
       managementState: Managed
     # Required by the Gen AI studio Playground nav item.
     ogx:
@@ -58,17 +80,17 @@ spec:
       managementState: Managed
     aipipelines:
       managementState: Removed
-    feastoperator:
-      managementState: Removed
-    llamastackoperator:
-      managementState: Removed
+    # feastoperator and llamastackoperator used to be listed here as
+    # Removed. Both are gone from the 3.6 v2 schema and the API server
+    # drops them without comment, so they were documenting a decision the
+    # cluster no longer records. Dropped rather than left to rot -- a key
+    # that silently does nothing is worse than no key, because the next
+    # person reads it as still in force.
     ray:
       managementState: Removed
     sparkoperator:
       managementState: Removed
     trainer:
-      managementState: Removed
-    trainingoperator:
       managementState: Removed
     workbenches:
       managementState: Removed
