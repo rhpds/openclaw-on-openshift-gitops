@@ -14,7 +14,44 @@
 #   - Dashboard feature flags (genAiStudio, mlflow, guardrails, mcpCatalog)
 #     default to false in OdhDashboardConfig AND the dashboard caches the
 #     CR. After changing them: oc rollout restart deploy/rhods-dashboard.
-apiVersion: datasciencecluster.opendatahub.io/v2
+{{/*
+v3, NOT v2, AND THAT IS THE WHOLE BUG BEHIND TWO MISSING DASHBOARD PAGES.
+
+RHOAI 3.6 serves both v2 and v3, and v3 is the STORAGE version:
+
+  v2  served=true  storage=false
+  v3  served=true  storage=true
+
+The two schemas are not the same shape, and v2 has no field for things
+this chart needs:
+
+  v2 components.dashboard: managementState, maasConsumerPortal
+  v3 components.dashboard: standard, maasPortal
+  v2 components:           no aiHub at all
+  v3 components.aiHub:     managementState, instancesNamespace
+
+Apply v3-shaped content under apiVersion v2 and the API server accepts the
+object and PRUNES every field v2 does not know. That is exactly what
+happened on cluster-d6shc: Argo reported the sync Succeeded ("all tasks
+run"), the DataScienceCluster stayed OutOfSync for ever, and
+`oc get dsc -o jsonpath='{.spec.components.aiHub.managementState}'` was
+empty every time. No error, no event, no rejected field.
+
+What it cost: aiHub unset reads as Removed, which takes the MCP catalog
+out of the dashboard nav; dashboard.maasPortal unset reads as Removed,
+which removes the API keys page while models-as-a-service still reports
+Ready. Both look like the product dropped a feature.
+
+Pinning v2 was right when it was written -- it was the storage version
+then. It stopped being right at 3.6 and said nothing. If a v4 appears,
+expect the same silence: check `oc get crd datascienceclusters... -o
+jsonpath='{.spec.versions[*]}'` for which version is storage, and read a
+field back after applying rather than trusting a green sync.
+
+Every key this chart sets exists in v3 -- checked against the live CRD on
+d6shc, 13 of 13.
+*/}}
+apiVersion: datasciencecluster.opendatahub.io/v3
 kind: DataScienceCluster
 metadata:
   name: {{ .Values.rhoai.dscName }}
