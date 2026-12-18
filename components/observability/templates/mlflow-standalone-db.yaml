@@ -44,6 +44,19 @@ metadata:
   namespace: {{ $ns }}
   annotations:
     argocd.argoproj.io/sync-wave: "1"
+    # SERVER-SIDE APPLY, because a PVC is immutable and this chart does not
+    # set every field of it. storage.className is empty by default, so
+    # storageClassName is omitted here and Kubernetes defaults it on the live
+    # object. Under client-side apply Argo then tries to REMOVE the field it
+    # never set and the API server refuses:
+    #   spec: Forbidden: spec is immutable after creation
+    # which fails the whole Application sync and silently skips everything
+    # after it -- on d6shc that was the MLflow CR, log forwarding and the
+    # usage-metrics Job. Under SSA Argo sends only fields it owns, so a
+    # defaulted field it never set is left alone.
+    # ignoreDifferences alone does not fix this: it changes the diff, not the
+    # apply. RespectIgnoreDifferences did not help either.
+    argocd.argoproj.io/sync-options: ServerSideApply=true
 spec:
   accessModes: [ReadWriteOnce]
   {{- if .Values.storage.className }}
