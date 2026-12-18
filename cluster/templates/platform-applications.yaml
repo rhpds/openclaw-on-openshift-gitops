@@ -416,6 +416,14 @@ spec:
     syncOptions:
       - CreateNamespace=true
       - SkipDryRunOnMissingResource=true
+      # WITHOUT THIS, ignoreDifferences ABOVE DOES NOTHING FOR THE SYNC.
+      # ignoreDifferences only changes how Argo COMPUTES Synced/OutOfSync.
+      # The sync itself still applies the full rendered manifest, so the
+      # immutable PVC patch still goes to the API server and still fails.
+      # Measured on d6shc: adding ignoreDifferences alone moved the failure
+      # from the rhoai-mlflow-db PVC to the postgresql one and changed
+      # nothing else. This option is what makes the sync skip those fields.
+      - RespectIgnoreDifferences=true
     # Short retries ON PURPOSE. A failed Argo sync pins itself to the
     # revision it started on, so while it keeps retrying it will not
     # pick up a fix you have already pushed -- the Application shows
