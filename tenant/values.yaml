@@ -231,3 +231,22 @@ components:
 broker:
   namespace: "session-broker"
   deployment: "session-broker"
+
+# ============================================================
+# Publishing the seat URL back to the order
+# ============================================================
+# Lets the RHDP result page show this seat's Control UI link. Off by default:
+# it is only read by an order whose catalog item sets
+# ocp4_workload_gitops_bootstrap_gather_provision_data, and both ends have to
+# be on before an attendee sees anything.
+#
+# The URL is https://<console host>/#token=<token>. The host is derivable
+# from the guid; the token is `openssl rand -hex 32` minted by the
+# provisioning hook in-cluster, so handing it back through a ConfigMap is the
+# only way an order can learn it. See components/openshell-tenant/values.yaml.
+provisionData:
+  enabled: false
+  # Empty derives demo.redhat.com/tenant-<tenant.name>, which is per-order
+  # and is what keeps one tenant's URL out of another tenant's result page on
+  # a shared base cluster.
+  label: ""
