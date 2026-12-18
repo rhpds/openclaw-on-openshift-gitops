@@ -383,6 +383,32 @@ spec:
   destination:
     server: https://kubernetes.default.svc
     namespace: openshift-logging
+  # A PVC THIS CHART DOES NOT FULLY SPECIFY WILL FAIL EVERY SYNC FOREVER.
+  #
+  # storage.className defaults to "" and the templates omit storageClassName
+  # entirely when it is empty -- deliberately, so a cluster can use its own
+  # default. Kubernetes then DEFAULTS the field on the live object. From the
+  # next sync on, desired has no storageClassName and live has one, so Argo
+  # tries to patch it away and the API server refuses:
+  #
+  #   PersistentVolumeClaim "rhoai-mlflow-db" is invalid:
+  #     spec: Forbidden: spec is immutable after creation
+  #
+  # The sync then fails, and everything after it in the Application is never
+  # applied. On cluster-d6shc that single PVC was holding back the MLflow CR,
+  # the logging-forwarder-setup Job, the loki-s3-secret Job and the
+  # maas-usage-metrics Job -- i.e. all three of tracing, logging and metrics,
+  # from one field nobody set.
+  #
+  # volumeName and volumeMode are defaulted the same way and would do the
+  # same thing the moment anything else forced a patch.
+  ignoreDifferences:
+    - kind: PersistentVolumeClaim
+      group: ""
+      jsonPointers:
+        - /spec/storageClassName
+        - /spec/volumeName
+        - /spec/volumeMode
   syncPolicy:
     automated:
       prune: false
