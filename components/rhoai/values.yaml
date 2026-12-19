@@ -69,6 +69,15 @@ rhoai:
   observability:
     enabled: true
     monitoringNamespace: "redhat-ods-monitoring"
+    # MaaS usage logs (3.6). Off by default -- see
+    # components/observability/values.yaml usageLogs for the full why.
+    # secretName must match what the observability component writes.
+    usageLogs:
+      enabled: false
+      secretName: "usage-logs-s3"
+      size: "20Gi"
+      retention: "7d"
+      storageClassName: ""
     metricsStorage: "20Gi"
     metricsRetention: "7d"
     tracesRetention: "168h"
