@@ -112,8 +112,6 @@ spec:
               value: {{ .Values.rhoai.observability.usageLogs.secretName | quote }}
             - name: USAGE_LOGS_SIZE
               value: {{ .Values.rhoai.observability.usageLogs.size | quote }}
-            - name: USAGE_LOGS_RETENTION
-              value: {{ .Values.rhoai.observability.usageLogs.retention | quote }}
             - name: USAGE_LOGS_SC
               value: {{ .Values.rhoai.observability.usageLogs.storageClassName | quote }}
             - name: SAMPLE_RATIO
@@ -201,7 +199,7 @@ spec:
               # both ends come from components.observability.usageLogs.
               USAGE_FRAGMENT=""
               if [ "${USAGE_LOGS:-false}" = "true" ]; then
-                USAGE_FRAGMENT=",\"usageLogs\":{\"storage\":{\"type\":\"s3\",\"secretName\":\"${USAGE_LOGS_SECRET}\",\"credentialMode\":\"static\",\"storageClassName\":\"${USAGE_LOGS_SC}\",\"size\":\"${USAGE_LOGS_SIZE}\",\"retention\":\"${USAGE_LOGS_RETENTION}\"}}"
+                USAGE_FRAGMENT=",\"usageLogs\":{\"size\":\"${USAGE_LOGS_SIZE}\",\"storage\":{\"type\":\"s3\",\"secretName\":\"${USAGE_LOGS_SECRET}\",\"credentialMode\":\"static\",\"storageClassName\":\"${USAGE_LOGS_SC}\"}}"
                 echo "usage logs ON -> secret ${USAGE_LOGS_SECRET}"
               fi
 
