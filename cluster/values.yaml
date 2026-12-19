@@ -443,6 +443,20 @@ components:
     # store -- with this off, Loki is Ready, the console Logs tab is there,
     # and every query returns "No datapoints found". Seen on cluster-fk7xj.
     logging: true
+    # MaaS usage logs (RHOAI 3.6). OFF BY DEFAULT: it stands up a SECOND
+    # LokiStack in the monitoring namespace, with its own memory and
+    # storage cost.
+    #
+    # Turn it on to fix the dashboard Usage tab, which on 3.6 shows
+    #   No datasource found for kind 'LokiDatasource' and name 'usage-logs-all'
+    # on every panel. On 3.5 that tab was Prometheus-only and needed none
+    # of this; 3.6 added log-derived panels. The dashboards ship either
+    # way, so a fresh 3.6 cluster shows the error out of the box.
+    #
+    # One flag, two halves: the observability component creates the bucket
+    # and the Secret, and the rhoai component sets spec.monitoring.usageLogs
+    # on the DSCI, which is what makes the operator build the LokiStack.
+    usageLogs: false
 
   # The gen-ai-aa-mcp-servers ConfigMap. Platform-level: ONE list
   # cluster-wide, so it registers a single seat as exemplar rather than

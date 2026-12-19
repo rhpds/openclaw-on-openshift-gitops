@@ -109,6 +109,10 @@ spec:
           certManager:
             enabled: {{ .Values.components.rhoai.certManager.enabled }}
             operatorGroupName: {{ .Values.components.rhoai.certManager.operatorGroupName | quote }}
+          observability:
+            usageLogs:
+              enabled: {{ .Values.components.observability.usageLogs }}
+              storageClassName: {{ .Values.storage.className | quote }}
   destination:
     server: https://kubernetes.default.svc
     namespace: redhat-ods-operator
@@ -378,6 +382,8 @@ spec:
             enabled: {{ .Values.components.observability.maasUsageMetrics }}
           logging:
             enabled: {{ .Values.components.observability.logging }}
+          usageLogs:
+            enabled: {{ .Values.components.observability.usageLogs }}
         storage:
           className: {{ .Values.storage.className }}
   destination:
