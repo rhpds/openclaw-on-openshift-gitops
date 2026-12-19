@@ -138,8 +138,12 @@ spec:
               #
               # The prefix is load-bearing in the opposite direction to
               # trace ingest, which is the confusing part:
-              #   <svc>/v1/traces                  -> spans   (no prefix)
+              #   <svc>/mlflow/v1/traces           -> spans   (3.6: prefix)
               #   <svc>/mlflow/api/2.0/mlflow/...  -> the API (prefix)
+              # On 3.5 spans were at the bare <svc>/v1/traces with NO prefix;
+              # 3.6 moved them under /mlflow like everything else. See
+              # collector.yaml -- the old path 404s and reads as a missing
+              # workspace rather than a missing route.
               # Dropping it gives a 404 HTML page from the server rather
               # than an MLflow error, which looks like the wrong host.
               GW={{ .Values.tracing.mlflowService | quote }}

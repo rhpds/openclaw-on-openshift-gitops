@@ -91,7 +91,26 @@ spec:
     exporters:
       otlphttp/mlflow:
         endpoint: {{ .Values.tracing.mlflowService | quote }}
-        traces_endpoint: {{ printf "%s/v1/traces" .Values.tracing.mlflowService | quote }}
+        # /mlflow/v1/traces ON 3.6, NOT /v1/traces.
+        #
+        # RHOAI 3.5 served OTLP trace ingest at the bare <svc>/v1/traces
+        # while the REST API lived under <svc>/mlflow/... -- the comment in
+        # experiment-job.yaml still records that asymmetry, because it was
+        # real. 3.6 moved ingest under the same /mlflow prefix as everything
+        # else, and the old path now 404s.
+        #
+        # The failure is silent and misleading. The collector logs
+        #   Exporting failed. Dropping data. ... HTTP Status Code 404
+        # and MLflow answers 404 for an unknown workspace AND for an unknown
+        # path, so this reads exactly like "workspace not found". Hours went
+        # into checking the namespace label, workspaceLabelSelector, two
+        # ClusterRoles and the experiment id -- all of which were correct.
+        #
+        # How to tell the difference in one command, from any pod with curl:
+        #   POST <svc>/v1/traces         -> 404   (wrong path)
+        #   POST <svc>/mlflow/v1/traces  -> 400   (right path, empty body)
+        # A 400 means the endpoint is there. Confirmed on cluster-d6shc.
+        traces_endpoint: {{ printf "%s/mlflow/v1/traces" .Values.tracing.mlflowService | quote }}
         # LOAD-BEARING. gzip makes MLflow answer HTTP 400.
         compression: none
         auth:
