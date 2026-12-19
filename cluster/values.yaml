@@ -456,7 +456,19 @@ components:
     # One flag, two halves: the observability component creates the bucket
     # and the Secret, and the rhoai component sets spec.monitoring.usageLogs
     # on the DSCI, which is what makes the operator build the LokiStack.
-    usageLogs: false
+    # ON. Natale, 19 Dec 2026: the Usage tab is demo surface and an error
+    # on every panel is not acceptable out of the box.
+    #
+    # The cost is real but bounded: a second LokiStack at size 1x.demo,
+    # measured at 13 pods in redhat-ods-monitoring on cluster-d6shc. Do NOT
+    # let it default to 1x.extra-small -- that is sized for production log
+    # volume and cost 13 CORES on gx496. The size is pinned in
+    # components/rhoai/values.yaml usageLogs.size.
+    #
+    # Set false on a cluster that is tight on memory, or that does not show
+    # the Usage tab. Turning it off loses only the log-derived panels; the
+    # Prometheus ones keep working, as they did on 3.5.
+    usageLogs: true
 
   # The gen-ai-aa-mcp-servers ConfigMap. Platform-level: ONE list
   # cluster-wide, so it registers a single seat as exemplar rather than
