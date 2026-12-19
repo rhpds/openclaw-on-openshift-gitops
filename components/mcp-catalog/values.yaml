@@ -50,10 +50,19 @@ mcpCatalog:
     # customCondition on dsciStatus, so the DSCI must actually be
     # serving a monitoring stack. See deploy-rhoai-observability.sh.
     - observabilityDashboard
-    # externalModels: the External models page. Without it the MaaS
-    # model is Ready and INVISIBLE, which reads as "the model never
-    # deployed". From the scripts-side handoff, measured on rosa-wv5l4.
-    - externalModels
+    # externalModels: REMOVED, DEPRECATED IN 3.6 AND NOW REJECTED.
+    # It used to reveal the External models page -- without it a MaaS
+    # model was Ready and INVISIBLE, which read as "the model never
+    # deployed" (measured on rosa-wv5l4, 3.5). In 3.6 the CRD carries a
+    # validation rule that FAILS any patch touching it:
+    #   The OdhDashboardConfig "odh-dashboard-config" is invalid:
+    #     spec.dashboardConfig: no such key: externalModels
+    #     DEPRECATED: spec.dashboardConfig.externalModels must be removed
+    #     or left unchanged
+    # Under set -euo pipefail that one rejection killed the whole hook,
+    # which failed the mcp-catalog sync, which blocked the exemplar hook
+    # that writes gen-ai-aa-mcp-servers -- so the MCP catalog page stayed
+    # empty for a reason several steps removed from the error.
     # modelAsService: the Models-as-a-Service pages.
     - modelAsService
     # promptManagement: the prompt registry.
