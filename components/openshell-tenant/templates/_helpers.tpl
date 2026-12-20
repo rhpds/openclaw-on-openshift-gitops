@@ -168,3 +168,23 @@ that is the OTLP http/protobuf port and the endpoint is required to be one.
 4318
 {{- end -}}
 {{- end -}}
+
+{{/*
+Name of the ConfigMap this tenant publishes its seat URL in.
+
+Namespaced and prefixed so it is obvious what wrote it and for whom.
+`ocp4_workload_gitops_bootstrap` finds these by LABEL, not by name, so the
+name only has to be stable and unique within the namespace -- but it is worth
+keeping it recognisable, because it is the first thing to look at when a
+result page comes up without a link.
+
+Capped at 63 characters: a ConfigMap name is a DNS-1123 subdomain, but the
+tenant namespace it is built from can already be 63 on its own.
+*/}}
+{{- define "openshellTenant.provisionDataName" -}}
+{{- if .Values.provisionData.configMapName -}}
+{{- .Values.provisionData.configMapName -}}
+{{- else -}}
+{{- printf "%s-provisiondata" (include "openshellTenant.ns" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+{{- end -}}

@@ -516,6 +516,19 @@ spec:
           # to care which it handed out. Still ONE DNS label, so the default
           # *.apps wildcard certificate still matches.
           host: {{ printf "claw-%s-%s.%s" (include "tenant.userCode" .) (include "tenant.userCode" .) .Values.cluster.appsDomain | quote }}
+        provisionData:
+          # Hand the seat's URL back to the order that created it. The host
+          # above is derivable from the guid, but the token inside that URL is
+          # minted in the cluster, so this ConfigMap is the only way the RHDP
+          # result page can show an attendee a link that actually works.
+          enabled: {{ .Values.provisionData.enabled }}
+          # PER-TENANT LABEL, and that is the whole point of it. Several
+          # tenants share a base cluster, and ocp4_workload_gitops_bootstrap
+          # selects ConfigMaps by label across ALL namespaces -- a label
+          # shared between tenants would merge one attendee's URL into
+          # another attendee's result page. Keyed on tenant.name, which is
+          # the order guid, so an order matches only its own.
+          label: {{ .Values.provisionData.label | default (printf "demo.redhat.com/tenant-%s" .Values.tenant.name) | quote }}
         tracing:
           enabled: {{ .Values.tracing.enabled }}
           # RESOLVED THROUGH THE SAME HELPER THE SEAT USES, so the sandboxed

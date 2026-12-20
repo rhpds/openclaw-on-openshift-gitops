@@ -468,3 +468,32 @@ images:
 metrics:
   enabled: true
   interval: "30s"
+
+# ============================================================
+# Publishing the seat URL back to the order
+# ============================================================
+# OFF BY DEFAULT, because it is only useful to an RHDP order. Running this
+# chart by hand, or on a cluster whose catalog item does not read the
+# ConfigMap, it writes an object nobody looks at.
+#
+# WHY A CONFIGMAP AND NOT A VALUE. The seat URL is
+# https://<console host>/#token=<token>. The host is derivable from the guid
+# -- claw-user<sha256(guid)[0:5]>-user<same>.<appsDomain> -- but the token is
+# `openssl rand -hex 32`, minted by the provisioning hook inside the cluster.
+# Nothing upstream of the cluster can compute it, so the only way the order's
+# result page can show a working link is for the cluster to hand it back.
+#
+# The contract is ocp4_workload_gitops_bootstrap's: a ConfigMap carrying a
+# `provision_data` key of YAML, found by label, merged into
+# agnosticd_user_info once every Application is Healthy. That task is itself
+# opt-in (..._gather_provision_data), so enabling this alone changes nothing
+# an attendee sees -- both ends have to be on.
+provisionData:
+  enabled: false
+  # The label the catalog item's ..._provision_data_label selects on. Must
+  # match exactly, and is per-order: 'demo.redhat.com/tenant-<guid>' keeps one
+  # tenant's ConfigMap from being merged into another tenant's result page on
+  # a shared base cluster, which is the failure the label exists to prevent.
+  label: ""
+  # Derived from the namespace when empty.
+  configMapName: ""
