@@ -123,8 +123,28 @@ spec:
               value: {{ .Values.rhoai.observability.monitoringNamespace | quote }}
             - name: OPERATOR_NS
               value: {{ .Values.rhoai.operatorNamespace | quote }}
-            - name: OPERATOR_SA
-              value: {{ .Values.rhoai.observability.operatorServiceAccount | default "redhat-ods-operator-controller-manager" | quote }}
+            - name: APP_NS
+              value: {{ .Values.rhoai.applicationNamespace | default "redhat-ods-applications" | quote }}
+            # TWO WRITERS, NOT ONE -- and missing the second cost a whole
+            # evening. Both of these apply PersesDashboards into the
+            # monitoring namespace, and the COO policy judges each by its own
+            # identity, so binding one leaves the other denied:
+            #
+            #   redhat-ods-operator-controller-manager  the RHOAI operator,
+            #     owns dashboard-0-cluster-admin and the kserve dashboards
+            #   maas-controller                          owns the MaaS usage
+            #     dashboards AND the usage-logs Perses datasources
+            #
+            # The maas-controller one is the expensive one to miss. Its
+            # reconcile aborts on the denied dashboard apply BEFORE it
+            # creates the datasources, so perses-operator never builds
+            # usage-logs-all-secret, and the Usage tab fails with
+            #   404 ... secret "usage-logs-all-secret" attached doesn't exist
+            # which looks like a Loki problem and is not.
+            #
+            # "<namespace>:<serviceaccount>" per entry, space separated.
+            - name: WRITERS
+              value: {{ .Values.rhoai.observability.persesWriters | default (list (printf "%s:redhat-ods-operator-controller-manager" (.Values.rhoai.operatorNamespace | default "redhat-ods-operator")) (printf "%s:maas-controller" (.Values.rhoai.applicationNamespace | default "redhat-ods-applications"))) | join " " | quote }}
           command:
             - /bin/bash
             - -c
@@ -157,13 +177,20 @@ spec:
                   echo "WARNING: policy to satisfy." >&2
                   continue
                 fi
-                oc create rolebinding "rhoai-operator-${cr%-role}" \
-                  -n "$MON_NS" \
-                  --clusterrole="$cr" \
-                  --serviceaccount="${OPERATOR_NS}:${OPERATOR_SA}" \
-                  --dry-run=client -o yaml \
-                  | oc apply -f - >/dev/null
-                echo "bound $cr to ${OPERATOR_NS}:${OPERATOR_SA} in $MON_NS"
+                for w in $WRITERS; do
+                  wns="${w%%:*}"; wsa="${w##*:}"
+                  # Name it after the ServiceAccount, not a fixed prefix:
+                  # two writers binding the same ClusterRole in one namespace
+                  # need two RoleBindings, and a shared name would mean the
+                  # second silently overwrote the first.
+                  oc create rolebinding "${wsa}-${cr%-role}" \
+                    -n "$MON_NS" \
+                    --clusterrole="$cr" \
+                    --serviceaccount="${wns}:${wsa}" \
+                    --dry-run=client -o yaml \
+                    | oc apply -f - >/dev/null
+                  echo "bound $cr to ${wns}:${wsa} in $MON_NS"
+                done
               done
 
               # PROVE IT WITH A SubjectAccessReview, NOT `oc auth can-i`.
@@ -178,16 +205,19 @@ spec:
               # does not rescue it either: that strips leading TABS, and this
               # is indented with spaces.)
               ok=1
-              for r in persesdashboards persesdatasources; do
-                allowed=$(printf '{"apiVersion":"authorization.k8s.io/v1","kind":"SubjectAccessReview","spec":{"user":"system:serviceaccount:%s:%s","resourceAttributes":{"namespace":"%s","group":"authorization.observability.openshift.io","resource":"%s","verb":"update"}}}' \
-                            "$OPERATOR_NS" "$OPERATOR_SA" "$MON_NS" "$r" \
-                          | oc create -f - -o jsonpath='{.status.allowed}' 2>/dev/null || true)
-                if [ "${allowed:-}" = "true" ]; then
-                  echo "verified: operator may update ${r}.authorization.observability.openshift.io"
-                else
-                  echo "WARNING: operator still cannot update $r" >&2
-                  ok=0
-                fi
+              for w in $WRITERS; do
+                wns="${w%%:*}"; wsa="${w##*:}"
+                for r in persesdashboards persesdatasources; do
+                  allowed=$(printf '{"apiVersion":"authorization.k8s.io/v1","kind":"SubjectAccessReview","spec":{"user":"system:serviceaccount:%s:%s","resourceAttributes":{"namespace":"%s","group":"authorization.observability.openshift.io","resource":"%s","verb":"update"}}}' \
+                              "$wns" "$wsa" "$MON_NS" "$r" \
+                            | oc create -f - -o jsonpath='{.status.allowed}' 2>/dev/null || true)
+                  if [ "${allowed:-}" = "true" ]; then
+                    echo "verified: ${wsa} may update ${r}"
+                  else
+                    echo "WARNING: ${wns}:${wsa} still cannot update $r" >&2
+                    ok=0
+                  fi
+                done
               done
               [ "$ok" = "1" ] || echo "WARNING: perses writes may still be denied" >&2
           resources:
